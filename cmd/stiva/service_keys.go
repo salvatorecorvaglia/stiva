@@ -37,7 +37,7 @@ func serviceKeyCommand(args []string) error {
 	if len(secret) < 32 {
 		return errors.New("STIVA_SERVICE_KEY_SECRET must have at least 32 characters")
 	}
-	if _, err := os.Stat(filepath.Join(*dataDir, "stiva.db")); err != nil {
+	if _, err := os.Stat(filepath.Join(*dataDir, "stiva.db")); err != nil { // #nosec G703 -- This local CLI flag explicitly selects the database directory.
 		return fmt.Errorf("open existing Stiva data directory: %w", err)
 	}
 	metadata, err := storage.NewMetadataStore(*dataDir)
@@ -86,7 +86,7 @@ func serviceKeyCommand(args []string) error {
 		return err
 	}
 	if created != nil {
-		return json.NewEncoder(os.Stdout).Encode(created)
+		return json.NewEncoder(os.Stdout).Encode(created) // #nosec G117 -- The create command returns the generated credentials to the operator.
 	}
 	return nil
 }

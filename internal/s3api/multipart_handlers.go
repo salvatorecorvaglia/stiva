@@ -235,7 +235,7 @@ func (rt *Router) handleCompleteMultipartUpload(w http.ResponseWriter, r *http.R
 		parts = append(parts, storage.CompletePart{
 			PartNumber: p.PartNumber,
 			ETag:       etag,
-			Checksums:  p.multipartChecksumXML.values(),
+			Checksums:  p.values(),
 		})
 	}
 

@@ -33,7 +33,8 @@ func TestConditionalPutConcurrentCreate(t *testing.T) {
 	}
 	close(start)
 	first, second := <-results, <-results
-	if !((first == 200 && second == 412) || (first == 412 && second == 200)) {
+	if (first != http.StatusOK || second != http.StatusPreconditionFailed) &&
+		(first != http.StatusPreconditionFailed || second != http.StatusOK) {
 		t.Fatalf("expected one publication and one rejection, got %d and %d", first, second)
 	}
 }
