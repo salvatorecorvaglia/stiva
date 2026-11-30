@@ -127,12 +127,14 @@ type FilesystemEngine struct {
 	webhookSecret         string
 	webhookQueue          chan webhookTask
 	webhookOnce           sync.Once
+	durableWebhookCancel  context.CancelFunc
 	webhookWG             sync.WaitGroup
 	isWebhookShuttingDown int32
 	webhookMu             sync.Mutex
 
 	// metrics receives this engine's counters; see Metrics.
-	metrics *MetricsTracker
+	metrics          *MetricsTracker
+	multipartStaging *multipartStaging
 
 	// dispatchCtx scopes every replication and webhook delivery, retry wait
 	// and queued event. Shutdown cancels it once its deadline passes, which
@@ -162,6 +164,11 @@ func NewFilesystemEngine(dataDir string, syncCfg *SyncConfig, webhookURL string)
 
 	meta, err := NewMetadataStore(dataDir)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := meta.rebuildBucketQuotas(); err != nil {
+		_ = meta.Close()
 		return nil, err
 	}
 
@@ -524,7 +531,8 @@ func (fs *FilesystemEngine) PutObject(ctx context.Context, bucket, key string, r
 	if fs.maxObjectSize > 0 {
 		capped = io.LimitReader(reader, fs.maxObjectSize+1)
 	}
-	written, err := io.Copy(io.MultiWriter(out, hash), capped)
+	checksumHeader, checksumHash := objectChecksumHash(ctx)
+	written, err := io.Copy(io.MultiWriter(out, hash, checksumHash), capped)
 	if err != nil {
 		return nil, fmt.Errorf("failed to write object data: %w", err)
 	}
@@ -573,6 +581,11 @@ func (fs *FilesystemEngine) PutObject(ctx context.Context, bucket, key string, r
 	if err != nil {
 		return nil, err
 	}
+	tags, restoring := restoreVersionTags(ctx)
+	if restoring && versionStatus != "Enabled" {
+		return nil, &S3Error{Code: "InvalidRequest", Message: "Enable versioning before restoring a version."}
+	}
+
 	versionID = ""
 	switch versionStatus {
 	case "Enabled":
@@ -591,7 +604,10 @@ func (fs *FilesystemEngine) PutObject(ctx context.Context, bucket, key string, r
 		Key:          key,
 		Size:         written,
 		ETag:         etag,
+		Checksum:     fullObjectChecksum(checksumHeader, checksumHash),
 		ContentType:  contentType,
+		Tags:         tags,
+		UserMetadata: userMetadataFromContext(ctx).values,
 		LastModified: time.Now().UTC(),
 		VersionID:    versionID,
 		Compressed:   compressed,
@@ -602,7 +618,10 @@ func (fs *FilesystemEngine) PutObject(ctx context.Context, bucket, key string, r
 		info.SSECustomerKeyMD5 = ssecParams.KeyMD5
 	}
 
-	if err := fs.commitObject(tmpPath, blobID, blobPath, info); err != nil {
+	if err := fs.checkWriteConditions(ctx, bucket, key); err != nil {
+		return nil, err
+	}
+	if err := fs.commitObject(tmpPath, blobID, blobPath, info, "ObjectCreated:Put"); err != nil {
 		return nil, err
 	}
 
@@ -775,17 +794,12 @@ func (fs *FilesystemEngine) deleteObjectLocked(bucket, key, versionID string) (b
 			return false, "", err
 		}
 
-		err = fs.metadata.DeleteObjectMeta(bucket, key, versionID)
-		if err != nil {
+		info := &ObjectInfo{Bucket: bucket, Key: key, VersionID: versionID}
+		if err := fs.metadata.deleteObjectMeta(bucket, key, versionID, info); err != nil {
 			return false, "", err
 		}
 		fs.removeData(removed)
 
-		info := &ObjectInfo{
-			Bucket:    bucket,
-			Key:       key,
-			VersionID: versionID,
-		}
 		fs.triggerWebhook("ObjectRemoved:Delete", info)
 		fs.mirrorAfterVersionDelete(bucket, key, wasLatest)
 		return false, "", nil
@@ -845,7 +859,7 @@ func (fs *FilesystemEngine) deleteObjectLocked(bucket, key, versionID string) (b
 		return false, "", err
 	}
 
-	err = fs.metadata.DeleteObjectMeta(bucket, key, "")
+	err = fs.metadata.deleteObjectMeta(bucket, key, "", info)
 	if err != nil {
 		return false, "", err
 	}
@@ -893,8 +907,21 @@ func (fs *FilesystemEngine) CopyObject(ctx context.Context, src CopySource, dstB
 		return nil, err
 	}
 	defer reader.Close()
+	if err := src.Conditions.Check(srcInfo); err != nil {
+		return nil, err
+	}
 
-	return fs.PutObject(ctx, dstBucket, dstKey, reader, srcInfo.Size, srcInfo.ContentType)
+	options := userMetadataFromContext(ctx)
+	contentType := srcInfo.ContentType
+	if options.replaceOnCopy {
+		contentType = options.replacementType
+	} else {
+		ctx = WithUserMetadata(ctx, srcInfo.UserMetadata)
+	}
+	if _, restoring := restoreVersionTags(ctx); restoring {
+		ctx = context.WithValue(ctx, restoreVersionKey{}, srcInfo.Tags)
+	}
+	return fs.PutObject(ctx, dstBucket, dstKey, reader, srcInfo.Size, contentType)
 }
 
 // SetBucketPublic sets the public status of a bucket.

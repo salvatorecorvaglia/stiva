@@ -13,6 +13,18 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "Stiva storage has less than 15% free space"
+      - alert: StivaCapacityWarning
+        expr: (stiva_capacity_warning == 1) and on(job, instance) (time() - stiva_capacity_snapshot_timestamp_seconds < 180)
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Stiva {{ $labels.area }} storage has reached its configured warning threshold"
+      - alert: StivaCapacitySnapshotStale
+        expr: time() - stiva_capacity_snapshot_timestamp_seconds > 180
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Stiva capacity data has not refreshed in more than three minutes"
       - alert: StivaErrors
         expr: rate(stiva_request_errors_total[5m]) / clamp_min(rate(stiva_requests_total[5m]), 0.001) > 0.05
         for: 5m
@@ -25,16 +37,26 @@ groups:
         annotations:
           summary: "Replication failures; pending objects retained for retry"
       - alert: StivaReplicationBacklog
-        expr: stiva_sync_pending > 0
-        for: 15m
+        expr: (time() - stiva_sync_oldest_pending_timestamp_seconds > 900) and (stiva_sync_oldest_pending_timestamp_seconds > 0)
+        for: 1m
         labels: {severity: warning}
         annotations:
-          summary: "Replication backlog has not cleared"
+          summary: "The oldest replication entry has been pending for more than 15 minutes"
+      - alert: StivaReplicationSSECExcluded
+        expr: increase(stiva_sync_sse_c_skipped_total[10m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "SSE-C objects were excluded from replication"
       - alert: StivaWebhookLost
         expr: increase(stiva_webhook_dropped_total[10m]) > 0
         labels: {severity: warning}
         annotations:
           summary: "Webhook notifications were lost"
+      - alert: StivaWebhookDeliveryFailed
+        expr: increase(stiva_webhook_outbox_deliveries_total{outcome="failed"}[10m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Stiva durable webhook events need replay"
       - alert: StivaBackupStale
         expr: time() - stiva_backup_last_verified_timestamp_seconds > 90000
         for: 5m

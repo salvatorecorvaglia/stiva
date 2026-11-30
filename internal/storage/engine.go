@@ -84,11 +84,9 @@ type LifecycleRule struct {
 	AbortIncompleteMultipartUpload *AbortIncompleteMultipartUpload `json:"abortIncompleteMultipartUpload,omitempty" xml:"AbortIncompleteMultipartUpload"`
 }
 
-// LifecycleFilter mirrors the S3 <Filter> element. Only prefix matching is
-// evaluated; the other conditions are decoded solely so that a rule using them
-// can be rejected instead of silently applying to every object.
+// LifecycleFilter selects objects by prefix, tag, size or a conjunction.
 type LifecycleFilter struct {
-	Prefix                string                `json:"prefix" xml:"Prefix"`
+	Prefix                string                `json:"prefix" xml:"Prefix,omitempty"`
 	Tag                   *LifecycleTag         `json:"tag,omitempty" xml:"Tag,omitempty"`
 	And                   *LifecycleAndOperator `json:"and,omitempty" xml:"And,omitempty"`
 	ObjectSizeGreaterThan *int64                `json:"objectSizeGreaterThan,omitempty" xml:"ObjectSizeGreaterThan,omitempty"`
@@ -104,10 +102,7 @@ type LifecycleAndOperator struct {
 }
 
 // LifecycleTag is an object tag condition in a lifecycle filter.
-type LifecycleTag struct {
-	Key   string `json:"key" xml:"Key"`
-	Value string `json:"value" xml:"Value"`
-}
+type LifecycleTag = ObjectTag
 
 type LifecycleExpiration struct {
 	Days int `json:"days,omitempty" xml:"Days"`
@@ -134,23 +129,27 @@ type LoggingEnabled struct {
 
 // ObjectInfo holds metadata about a stored object.
 type ObjectInfo struct {
-	Bucket               string    `json:"bucket"`
-	Key                  string    `json:"key"`
-	Size                 int64     `json:"size"`
-	ETag                 string    `json:"etag"`
-	ContentType          string    `json:"contentType"`
-	LastModified         time.Time `json:"lastModified"`
-	VersionID            string    `json:"versionId,omitempty"`
-	IsLatest             bool      `json:"isLatest,omitempty"`
-	NoncurrentSince      time.Time `json:"noncurrentSince,omitempty"`
-	IsDeleteMarker       bool      `json:"isDeleteMarker,omitempty"`
-	SSECustomerAlgorithm string    `json:"sseCustomerAlgorithm,omitempty"`
-	SSECustomerKeyMD5    string    `json:"sseCustomerKeyMD5,omitempty"`
-	Compressed           bool      `json:"compressed,omitempty"`
+	MultipartUploadID    string      `json:"multipartUploadId,omitempty"`
+	Tags                 []ObjectTag `json:"tags,omitempty"`
+	Bucket               string      `json:"bucket"`
+	Key                  string      `json:"key"`
+	Size                 int64       `json:"size"`
+	ETag                 string      `json:"etag"`
+	ContentType          string      `json:"contentType"`
+	LastModified         time.Time   `json:"lastModified"`
+	VersionID            string      `json:"versionId,omitempty"`
+	IsLatest             bool        `json:"isLatest,omitempty"`
+	NoncurrentSince      time.Time   `json:"noncurrentSince,omitempty"`
+	IsDeleteMarker       bool        `json:"isDeleteMarker,omitempty"`
+	SSECustomerAlgorithm string      `json:"sseCustomerAlgorithm,omitempty"`
+	SSECustomerKeyMD5    string      `json:"sseCustomerKeyMD5,omitempty"`
+	Compressed           bool        `json:"compressed,omitempty"`
 	// BlobID names the file holding this version's data (see blobPath).
 	// Empty for data written before the blob layout, which is still found
 	// at its old key-derived path.
-	BlobID string `json:"blobId,omitempty"`
+	BlobID       string            `json:"blobId,omitempty"`
+	Checksum     *ObjectChecksum   `json:"checksum,omitempty"`
+	UserMetadata map[string]string `json:"userMetadata,omitempty"`
 }
 
 // CopySource identifies the source of a CopyObject operation.
@@ -160,7 +159,8 @@ type CopySource struct {
 	// VersionID optionally selects a specific source version.
 	VersionID string
 	// SSEC carries the customer key for an SSE-C encrypted source, if any.
-	SSEC *SSECParams
+	SSEC       *SSECParams
+	Conditions WriteConditions
 }
 
 // ListObjectsInput holds parameters for listing objects in a bucket.
@@ -197,12 +197,14 @@ type PartInfo struct {
 	PartNumber int
 	ETag       string
 	Size       int64
+	Checksum   *ObjectChecksum `json:"checksum,omitempty"`
 }
 
 // CompletePart represents a part in a CompleteMultipartUpload request.
 type CompletePart struct {
 	PartNumber int
 	ETag       string
+	Checksums  map[string]string
 }
 
 // BucketStore creates, removes and enumerates buckets.
@@ -215,6 +217,10 @@ type BucketStore interface {
 
 // BucketConfigStore reads and writes per-bucket settings.
 type BucketConfigStore interface {
+	ListFailedWebhooks(bucket, after string, limit int) ([]WebhookDelivery, string, error)
+	ReplayFailedWebhook(bucket, id string, retarget bool) error
+	GetBucketQuota(bucket string) (BucketQuota, error)
+	SetBucketQuota(bucket string, limit int64) (BucketQuota, error)
 	PutBucketCORS(bucket string, cors *CORSConfiguration) error
 	GetBucketCORS(bucket string) (*CORSConfiguration, error)
 	DeleteBucketCORS(bucket string) error
@@ -231,6 +237,8 @@ type BucketConfigStore interface {
 
 // ObjectStore reads, writes and lists objects.
 type ObjectStore interface {
+	GetObjectTags(bucket, key, versionID string) ([]ObjectTag, string, error)
+	SetObjectTags(bucket, key, versionID string, tags []ObjectTag) (string, error)
 	PutObject(ctx context.Context, bucket, key string, reader io.Reader, size int64, contentType string) (*ObjectInfo, error)
 	GetObject(ctx context.Context, bucket, key, versionID string) (io.ReadCloser, *ObjectInfo, error)
 	HeadObject(ctx context.Context, bucket, key, versionID string) (*ObjectInfo, error)

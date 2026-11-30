@@ -17,7 +17,7 @@ import (
 // this write replaces (see prepareKeyForWrite) has its data removed only once
 // the new metadata is committed. A crash in between leaves an unreferenced
 // file, never a record pointing at the wrong or missing data.
-func (fs *FilesystemEngine) commitObject(tmpPath, blobID, blobPath string, info *ObjectInfo) error {
+func (fs *FilesystemEngine) commitObject(tmpPath, blobID, blobPath string, info *ObjectInfo, event string) error {
 	var obsolete []ObjectInfo
 	if info.VersionID == "" {
 		var err error
@@ -37,7 +37,7 @@ func (fs *FilesystemEngine) commitObject(tmpPath, blobID, blobPath string, info 
 		return err
 	}
 	info.BlobID = blobID
-	if err := fs.metadata.PutObjectMeta(info); err != nil {
+	if err := fs.metadata.putObjectMeta(info, event); err != nil {
 		removeObjectFile(blobPath) // never referenced by any record
 		return err
 	}

@@ -270,9 +270,10 @@ func (rt *Router) handleListParts(w http.ResponseWriter, r *http.Request, bucket
 			break
 		}
 		entries = append(entries, ListPartXML{
-			PartNumber: p.PartNumber,
-			ETag:       fmt.Sprintf(`"%s"`, p.ETag),
-			Size:       p.Size,
+			PartNumber:           p.PartNumber,
+			ETag:                 fmt.Sprintf(`"%s"`, p.ETag),
+			Size:                 p.Size,
+			multipartChecksumXML: checksumXML(p.Checksum),
 		})
 	}
 

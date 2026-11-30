@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: stiva-data-restore
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: replace-with-restore-storage-class
+  dataSource:
+    apiGroup: snapshot.storage.k8s.io
+    kind: VolumeSnapshot
+    name: stiva-data-example
+  resources:
+    requests:
+      storage: 10Gi

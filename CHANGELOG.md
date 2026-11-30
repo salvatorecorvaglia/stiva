@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Restore a historical object from the console as a new current version, preserving its tags and user metadata and supporting SSE-C with the original customer key.
+- Resume interrupted console multipart uploads after reselecting the file, with SHA-256 verification of reusable parts.
+- Support ETag-based conditional writes on PUT, copy and multipart completion, and source ETag conditions on copy and part copy.
+- Add version-specific S3 object tagging and user metadata, including copy metadata directives, and support tag and size filters in lifecycle rules.
+- Persist single-object and multipart checksums and return them on checksum-enabled full reads and HEAD requests. Support both full-object and composite multipart checksums.
+- Add per-bucket logical storage quotas, an instance-wide multipart staging limit, and capacity monitoring with Prometheus alerts and a Grafana dashboard.
+- Add optional durable webhooks with stable event IDs, bounded queues, retries, failed-event listing and administrative replay. Include an example HMAC-verifying receiver that deduplicates deliveries.
+- Add opt-in restic export and verified offsite restore, backup and restore metrics, and Kubernetes CSI snapshot and restore examples with a separate recovery PVC.
+- Expand S3 compatibility tests to cover AWS CLI, AWS SDK for Go, rclone, restic and Terraform S3 state locking. Add automated Compose and CSI recovery drills.
+
+### Changed
+
+- Resume replication backfills from destination-specific checkpoints and report remote failures, SSE-C exclusions, backlog age and the time of the last successful replication.
+- Update pnpm, Biome and the CI setup-go action.
+
+### Fixed
+
+- Accept SigV4 Authorization fields separated by commas without spaces, as used by restic.
+- Recheck lifecycle tag and size conditions under the object lock before expiring a version.
+
+### Security
+
+- Add S3 service keys scoped to a bucket, an optional key prefix and selected actions. Store the registry encrypted and provide offline commands to issue and revoke keys.
+
 ## [1.3.1] - 2026-11-20
 
 ### Added

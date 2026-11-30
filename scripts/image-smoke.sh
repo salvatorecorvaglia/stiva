@@ -26,6 +26,9 @@ for _ in $(seq 1 60); do
 done
 if [ "$ready" != true ]; then docker logs "$name"; exit 1; fi
 bash scripts/smoke-s3.sh
+if [ "${STIVA_TEST_GO_SDK:-0}" = 1 ]; then
+ (cd tests/s3-sdk && go test -v -count=1 ./...)
+fi
 STIVA_LOAD_OBJECTS=32 STIVA_LOAD_WORKERS=4 bash scripts/load-s3.sh
 # An acknowledged object must survive SIGKILL and container restart.
 printf 'survive process crash\n' > "$work/crash"

@@ -322,3 +322,175 @@ test('shared SVG icons resolve into visible geometry', async ({ page }) => {
         .toBeGreaterThan(0);
     await expect(trash).toHaveAttribute('aria-hidden', 'true');
 });
+
+test('lifecycle rules show the tag and size conditions received from S3', async ({ page }) => {
+    await setup(page, async (route) => {
+        if (!new URL(route.request().url()).pathname.endsWith('/lifecycle')) return false;
+        await route.fulfill({
+            json: {
+                rules: [
+                    {
+                        id: 'expire-logs',
+                        status: 'Enabled',
+                        filter: {
+                            and: {
+                                prefix: 'logs/',
+                                tags: [{ key: 'state', value: 'expired' }],
+                                objectSizeGreaterThan: 0,
+                                objectSizeLessThan: 1024,
+                            },
+                        },
+                        expiration: { days: 2 },
+                    },
+                ],
+            },
+        });
+        return true;
+    });
+    await openAlpha(page);
+    await page.locator('#lifecycle-btn').click();
+    const rules = page.locator('#lifecycle-rules');
+    await expect(rules).toContainText('prefix logs/, tag state=expired, size > 0 B, size < 1024 B');
+});
+
+test('capacity distinguishes committed data, multipart parts and physical free space', async ({
+    page,
+}) => {
+    const errors = await setup(page, async (route) => {
+        if (!route.request().url().endsWith('/api/storage/usage')) return false;
+        const bytes = {
+            objects: 1,
+            versions: 1,
+            deleteMarkers: 0,
+            currentBytes: 1024,
+            previousBytes: 0,
+            logicalBytes: 1024,
+            multipartBytes: 3072,
+        };
+        await route.fulfill({
+            json: {
+                updatedAt: '2026-10-01T00:00:00Z',
+                usage: {
+                    ...bytes,
+                    buckets: [{ name: 'alpha', ...bytes }],
+                    diskFreeBytes: 8192,
+                    diskTotalBytes: 16384,
+                },
+                capacity: {
+                    logicalWarning: false,
+                    multipartWarning: true,
+                    multipartWarningBytes: 2048,
+                },
+            },
+        });
+        return true;
+    });
+    await expect(page.locator('#usage-bytes')).toHaveText('1.0 KB');
+    await expect(page.locator('#usage-multipart')).toHaveText('3.0 KB');
+    await expect(page.locator('#usage-free')).toHaveText('8.0 KB');
+    await expect(page.locator('#usage-capacity-warning')).toContainText(/multipart data.*2\.0 KB/i);
+    await expect(page.locator('#bucket-usage-body td').last()).toHaveText('3.0 KB');
+    expect(errors).toEqual([]);
+});
+
+test('a confirmed restore promotes a copy and refreshes version history', async ({ page }) => {
+    let restored = false;
+    const source = {
+        key: 'archive.txt',
+        versionId: 'older',
+        size: 7,
+        lastModified: '2026-10-01T00:00:00Z',
+        isLatest: false,
+    };
+    await setup(page, async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (path.endsWith('/versioning')) {
+            await route.fulfill({ json: { status: 'Enabled' } });
+        } else if (path.endsWith('/versions/restore')) {
+            expect(route.request().postDataJSON()).toEqual({
+                key: source.key,
+                versionId: source.versionId,
+                customerKey: '',
+            });
+            restored = true;
+            await route.fulfill({ status: 201, json: { versionId: 'restored' } });
+        } else if (path.endsWith('/versions')) {
+            await route.fulfill({
+                json: {
+                    items: restored
+                        ? [{ ...source, versionId: 'restored', isLatest: true }, source]
+                        : [source],
+                },
+            });
+        } else {
+            return false;
+        }
+        return true;
+    });
+    await openAlpha(page);
+    await page.locator('#versioning-btn').click();
+    await page.getByRole('button', { name: 'Restore as New Version' }).click();
+    await expect(page.locator('#versions-list')).toContainText(
+        'Restore "alpha/archive.txt" from version older?',
+    );
+    await page.getByRole('button', { name: 'Confirm restore' }).click();
+    await expect(page.locator('#versions-list')).toContainText('restored');
+    await expect(page.locator('#versions-list')).toContainText('older');
+});
+
+test('upload resumes after reload using only checksum-verified remote parts', async ({ page }) => {
+    const { createHash } = require('node:crypto');
+    const file = Buffer.alloc(11 * 1024 * 1024, 7);
+    const partSize = require('../static/lib.js').partSizeFor(file.length);
+    const firstPart = file.subarray(0, partSize);
+    const sha256 = createHash('sha256').update(firstPart).digest('base64');
+    const uploaded = [];
+    let initiated = 0;
+    await setup(page, async (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        if (path.endsWith('/multipart/status')) {
+            await route.fulfill({
+                json: {
+                    parts: [{ partNumber: 1, etag: 'retained', size: firstPart.length, sha256 }],
+                },
+            });
+        } else if (path.endsWith('/multipart/initiate')) {
+            initiated++;
+            await route.fulfill({ json: { uploadId: 'new' } });
+        } else if (path.endsWith('/multipart/upload-part')) {
+            const partNumber = Number(
+                request.postData().match(/name="partNumber"\r\n\r\n(\d+)/)[1],
+            );
+            uploaded.push(partNumber);
+            await route.fulfill({ json: { partNumber, etag: `part-${partNumber}` } });
+        } else if (path.endsWith('/multipart/complete')) {
+            const body = request.postDataJSON();
+            expect(body.uploadId).toBe('saved');
+            expect(body.parts[0]).toEqual({ partNumber: 1, etag: 'retained', sha256 });
+            await route.fulfill({ json: {} });
+        } else {
+            return false;
+        }
+        return true;
+    });
+    await page.evaluate(
+        ({ size, partSize }) => {
+            localStorage.setItem(
+                `stiva.multipart.${JSON.stringify(['alpha', 'large.bin'])}`,
+                JSON.stringify({ uploadId: 'saved', size, partSize, completing: false }),
+            );
+        },
+        { size: file.length, partSize },
+    );
+    await page.reload();
+    await openAlpha(page);
+    await page.locator('#file-input').setInputFiles({
+        name: 'large.bin',
+        mimeType: 'application/octet-stream',
+        buffer: file,
+    });
+    await expect(page.locator('#toast-container')).toContainText('uploaded successfully');
+    expect(uploaded).not.toContain(1);
+    expect(initiated).toBe(0);
+});

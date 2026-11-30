@@ -37,6 +37,8 @@ func main() {
 func run() error {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "service-key":
+			return serviceKeyCommand(os.Args[2:])
 		case "backup", "restore", "verify-backup":
 			return maintenance(os.Args[1:])
 		}

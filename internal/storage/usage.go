@@ -17,12 +17,13 @@ import (
 // Versions includes current versions and unversioned objects; delete markers
 // have no payload and are counted separately.
 type UsageCounts struct {
-	Objects       int64 `json:"objects"`
-	Versions      int64 `json:"versions"`
-	DeleteMarkers int64 `json:"deleteMarkers"`
-	LogicalBytes  int64 `json:"logicalBytes"`
-	CurrentBytes  int64 `json:"currentBytes"`
-	PreviousBytes int64 `json:"previousBytes"`
+	Objects        int64 `json:"objects"`
+	Versions       int64 `json:"versions"`
+	DeleteMarkers  int64 `json:"deleteMarkers"`
+	LogicalBytes   int64 `json:"logicalBytes"`
+	CurrentBytes   int64 `json:"currentBytes"`
+	PreviousBytes  int64 `json:"previousBytes"`
+	MultipartBytes int64 `json:"multipartBytes"`
 }
 
 type BucketUsage struct {
@@ -72,6 +73,7 @@ func (fs *FilesystemEngine) CollectStorageUsage(ctx context.Context) (*StorageUs
 		out.LogicalBytes += counts.LogicalBytes
 		out.CurrentBytes += counts.CurrentBytes
 		out.PreviousBytes += counts.PreviousBytes
+		out.MultipartBytes += counts.MultipartBytes
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -133,6 +135,23 @@ func (m *MetadataStore) bucketUsage(ctx context.Context, bucket string) (UsageCo
 			counts.Versions++
 			counts.LogicalBytes += obj.Size
 		}
+		if uploads := tx.Bucket(multipartBucket); uploads != nil {
+			return uploads.ForEach(func(_, value []byte) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				var upload struct {
+					Parts []struct{ Size int64 } `json:"parts"`
+				}
+				if err := json.Unmarshal(value, &upload); err != nil {
+					return err
+				}
+				for _, part := range upload.Parts {
+					counts.MultipartBytes += part.Size
+				}
+				return nil
+			})
+		}
 		return nil
 	})
 	counts.PreviousBytes = counts.LogicalBytes - counts.CurrentBytes
@@ -142,10 +161,11 @@ func (m *MetadataStore) bucketUsage(ctx context.Context, bucket string) (UsageCo
 const UsageRefreshInterval = time.Minute
 
 type UsageSnapshot struct {
-	Usage      *StorageUsage `json:"usage"`
-	UpdatedAt  *time.Time    `json:"updatedAt"`
-	Refreshing bool          `json:"refreshing"`
-	Error      string        `json:"error,omitempty"`
+	Capacity   CapacityStatus `json:"capacity"`
+	Usage      *StorageUsage  `json:"usage"`
+	UpdatedAt  *time.Time     `json:"updatedAt"`
+	Refreshing bool           `json:"refreshing"`
+	Error      string         `json:"error,omitempty"`
 }
 
 type UsageCollector interface {
@@ -155,12 +175,17 @@ type UsageCollector interface {
 // UsageTracker publishes completed snapshots. Requests only read the cache;
 // a failed refresh retains the last successful snapshot and its timestamp.
 type UsageTracker struct {
-	source   UsageCollector
-	mu       sync.RWMutex
-	snapshot UsageSnapshot
+	source     UsageCollector
+	thresholds CapacityThresholds
+	mu         sync.RWMutex
+	snapshot   UsageSnapshot
 }
 
 func NewUsageTracker(source UsageCollector) *UsageTracker { return &UsageTracker{source: source} }
+
+func NewUsageTrackerWithThresholds(source UsageCollector, thresholds CapacityThresholds) *UsageTracker {
+	return &UsageTracker{source: source, thresholds: thresholds}
+}
 
 func (t *UsageTracker) Snapshot() UsageSnapshot {
 	t.mu.RLock()
@@ -196,6 +221,7 @@ func (t *UsageTracker) Refresh(ctx context.Context) error {
 	}
 	now := time.Now().UTC()
 	t.snapshot.Usage, t.snapshot.UpdatedAt, t.snapshot.Error = usage, &now, ""
+	t.snapshot.Capacity = t.thresholds.evaluate(usage)
 	return nil
 }
 

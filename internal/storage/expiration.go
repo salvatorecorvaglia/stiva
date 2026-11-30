@@ -8,7 +8,7 @@ import (
 
 // Expiration checks and mutation share the publication lock, so stale scans
 // cannot delete a replacement or a version that became current again.
-func (fs *FilesystemEngine) expireCurrentVersion(bucket, key, versionID string, modified time.Time) error {
+func (fs *FilesystemEngine) expireCurrentVersion(bucket, key, versionID string, modified time.Time, rule LifecycleRule) error {
 	unlock := fs.lockObjectKey(bucket, key)
 	defer unlock()
 	current, err := fs.metadata.GetObjectMeta(bucket, key, "")
@@ -18,7 +18,7 @@ func (fs *FilesystemEngine) expireCurrentVersion(bucket, key, versionID string, 
 	if err != nil {
 		return err
 	}
-	if current.VersionID != versionID || !current.LastModified.Equal(modified) {
+	if current.VersionID != versionID || !current.LastModified.Equal(modified) || !rule.matchesObject(current) {
 		return nil
 	}
 	if current.IsDeleteMarker {
@@ -38,7 +38,7 @@ func (fs *FilesystemEngine) expireCurrentVersion(bucket, key, versionID string, 
 	return err
 }
 
-func (fs *FilesystemEngine) expireNoncurrentVersion(bucket, key, versionID string, now time.Time, cutoff time.Duration) error {
+func (fs *FilesystemEngine) expireNoncurrentVersion(bucket, key, versionID string, now time.Time, cutoff time.Duration, rule LifecycleRule) error {
 	unlock := fs.lockObjectKey(bucket, key)
 	defer unlock()
 	candidate, err := fs.metadata.GetObjectMeta(bucket, key, versionID)
@@ -48,7 +48,7 @@ func (fs *FilesystemEngine) expireNoncurrentVersion(bucket, key, versionID strin
 	if err != nil {
 		return err
 	}
-	if candidate.IsLatest {
+	if candidate.IsLatest || !rule.matchesObject(candidate) {
 		return nil
 	}
 	since := candidate.NoncurrentSince

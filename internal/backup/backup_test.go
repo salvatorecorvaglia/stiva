@@ -2,6 +2,8 @@ package backup_test
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/base64"
 	"io"
 	"os"
 	"path/filepath"
@@ -24,10 +26,39 @@ func TestBackupRestoreAndCorruption(t *testing.T) {
 	if err := engine.CreateBucket("production"); err != nil {
 		t.Fatal(err)
 	}
-	payload := strings.Repeat("backup payload", 1000)
-	if _, err := engine.PutObject(context.Background(), "production", "nested/data.db", strings.NewReader(payload), int64(len(payload)), "text/plain"); err != nil {
+	ctx := t.Context()
+	if err := engine.SetBucketVersioning("production", "Enabled"); err != nil {
 		t.Fatal(err)
 	}
+	if err := engine.PutBucketLifecycle("production", &storage.LifecycleConfiguration{
+		Rules: []storage.LifecycleRule{{ID: "old-logs", Status: "Enabled", Prefix: "logs/",
+			Expiration: &storage.LifecycleExpiration{Days: 30}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	put := func(ctx context.Context, key, payload string) *storage.ObjectInfo {
+		t.Helper()
+		info, err := engine.PutObject(ctx, "production", key, strings.NewReader(payload), int64(len(payload)), "text/plain")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	const dataKey = "nested/data.db"
+	historical := put(ctx, dataKey, "previous version")
+	payload := strings.Repeat("backup payload", 1000)
+	put(ctx, dataKey, payload)
+	deleted := put(ctx, "deleted", "deleted object")
+	isMarker, marker, err := engine.DeleteObject("production", "deleted", "")
+	if err != nil || !isMarker || marker == "" {
+		t.Fatalf("create delete marker: %s %v", marker, err)
+	}
+	customerKey := []byte(strings.Repeat("k", 32))
+	keyMD5 := md5.Sum(customerKey)
+	protectedCtx := context.WithValue(ctx, storage.SSECContextKey, &storage.SSECParams{
+		Algorithm: "AES256", Key: customerKey, KeyMD5: base64.StdEncoding.EncodeToString(keyMD5[:]),
+	})
+	put(protectedCtx, "protected", "encrypted content")
 	// A live server owns the central database exclusively.
 	if err := backup.Create(data, archive); err == nil {
 		t.Fatal("backup accepted a running engine")
@@ -52,14 +83,32 @@ func TestBackupRestoreAndCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer recovered.Close()
-	r, _, err := recovered.GetObject(context.Background(), "production", "nested/data.db", "")
-	if err != nil {
-		t.Fatal(err)
+	assertRead := func(ctx context.Context, key, version, want string) {
+		t.Helper()
+		reader, _, err := recovered.GetObject(ctx, "production", key, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(reader)
+		reader.Close()
+		if err != nil || string(got) != want {
+			t.Fatalf("restored data mismatch for %s version %q: %v", key, version, err)
+		}
 	}
-	got, err := io.ReadAll(r)
-	r.Close()
-	if err != nil || string(got) != payload {
-		t.Fatalf("restored data mismatch: %v", err)
+	assertRead(ctx, dataKey, "", payload)
+	assertRead(ctx, dataKey, historical.VersionID, "previous version")
+	assertRead(ctx, "deleted", deleted.VersionID, "deleted object")
+	assertRead(protectedCtx, "protected", "", "encrypted content")
+	if info, err := recovered.HeadObject(ctx, "production", "deleted", ""); err == nil ||
+		info == nil || !info.IsDeleteMarker || info.VersionID != marker {
+		t.Fatalf("restored delete marker: %+v, %v", info, err)
+	}
+	if status, err := recovered.GetBucketVersioning("production"); err != nil || status != "Enabled" {
+		t.Fatalf("restored versioning: %s, %v", status, err)
+	}
+	if lifecycle, err := recovered.GetBucketLifecycle("production"); err != nil ||
+		len(lifecycle.Rules) != 1 || lifecycle.Rules[0].EffectivePrefix() != "logs/" {
+		t.Fatalf("restored lifecycle: %+v, %v", lifecycle, err)
 	}
 	if err := os.WriteFile(filepath.Join(archive, "extra"), []byte("unexpected"), 0600); err != nil {
 		t.Fatal(err)

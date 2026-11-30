@@ -2,12 +2,14 @@ package storage
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -168,7 +170,7 @@ func TestDurableCommitRejectsMissingDirectory(t *testing.T) {
 	}
 	// Simulate failure at the rename/directory-sync boundary. No metadata may
 	// become visible after the data path fails.
-	err = fs.commitObject("missing", "0123456789abcdef0123456789abcdef", fs.dataDir+"/blobs/missing", &ObjectInfo{Bucket: "source", Key: "key"})
+	err = fs.commitObject("missing", "0123456789abcdef0123456789abcdef", fs.dataDir+"/blobs/missing", &ObjectInfo{Bucket: "source", Key: "key"}, "ObjectCreated:Put")
 	if err == nil {
 		t.Fatal("failed commit succeeded")
 	}
@@ -358,4 +360,137 @@ func TestLatencyHistogram(t *testing.T) {
 			t.Fatalf("missing metric %s", want)
 		}
 	}
+}
+
+func TestDurableReplicationMetricsSeparateRemoteFailureAndSSEC(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	var calls atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	cfg := &SyncConfig{Endpoint: target.URL, Bucket: "mirror", Region: "us-east-1"}
+	engine, err := NewFilesystemEngine(t.TempDir(), cfg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+	engine.durableReplication = true
+	metrics := &MetricsTracker{}
+	engine.SetMetrics(metrics)
+	const bucket = "source"
+	if err := engine.CreateBucket(bucket); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	encrypted := context.WithValue(ctx, SSECContextKey, ssecParamsForKey([]byte(strings.Repeat("k", 32))))
+	for _, object := range []struct {
+		ctx context.Context
+		key string
+	}{{ctx, "plain"}, {encrypted, "encrypted"}} {
+		if _, err := engine.PutObject(object.ctx, bucket, object.key, strings.NewReader("data"), 4, "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := engine.reconcilePending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if pending := pendingCount(t, engine, bucket); pending != 1 || calls.Load() != 1 ||
+		metrics.SyncFailures != 1 || metrics.SyncRemoteFailures != 1 || metrics.SyncSSECSkipped != 1 ||
+		metrics.SyncLastSuccess != 0 || metrics.SyncOldestPending == 0 {
+		t.Fatalf("unexpected first pass: pending=%d calls=%d\n%s", pending, calls.Load(), metrics.FormatPrometheus(engine.dataDir))
+	}
+
+	fail.Store(false)
+	if err := engine.reconcilePending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.reconcilePending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if metrics.SyncLastSuccess == 0 || metrics.SyncPending != 0 || metrics.SyncOldestPending != 0 ||
+		metrics.SyncSSECSkipped != 1 || calls.Load() != 2 {
+		t.Fatalf("unexpected recovery:\n%s", metrics.FormatPrometheus(engine.dataDir))
+	}
+	for _, name := range []string{"stiva_sync_remote_failures_total", "stiva_sync_sse_c_skipped_total",
+		"stiva_sync_oldest_pending_timestamp_seconds", "stiva_sync_last_success_timestamp_seconds"} {
+		if !strings.Contains(metrics.FormatPrometheus(engine.dataDir), name+" ") {
+			t.Errorf("missing metric %s", name)
+		}
+	}
+}
+
+func TestPendingReplicationAgeSurvivesOverwriteAndRestart(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer target.Close()
+	cfg := &SyncConfig{Endpoint: target.URL, Bucket: "mirror", Region: "us-east-1"}
+	dir := t.TempDir()
+	open := func() *FilesystemEngine {
+		t.Helper()
+		engine, err := NewFilesystemEngine(dir, cfg, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = engine.Close() })
+		engine.durableReplication = true
+		engine.SetMetrics(&MetricsTracker{})
+		return engine
+	}
+	ctx := t.Context()
+	engine := open()
+	const bucket, key = "source", "legacy"
+	if err := engine.CreateBucket(bucket); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.PutObject(ctx, bucket, key, strings.NewReader("a"), 1, "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	oldest := time.Now().Add(-time.Hour).Unix()
+	db, release, err := engine.metadata.acquireBucketDB(bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(func(tx *bolt.Tx) error {
+		journal := tx.Bucket(replicationBucket)
+		revision := append([]byte(nil), journal.Get([]byte(key))[:8]...)
+		if err := journal.Put([]byte(key), revision); err != nil {
+			return err
+		}
+		var observed [8]byte
+		binary.BigEndian.PutUint64(observed[:], uint64(oldest))
+		return tx.Bucket(statsBucket).Put(replicationLegacyObservedKey, observed[:])
+	})
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	engine = open()
+	if err := engine.seedReplication(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	assertAge := func() {
+		t.Helper()
+		if err := engine.reconcilePending(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := engine.Metrics().SyncOldestPending; got != oldest {
+			t.Fatalf("oldest pending timestamp = %d, want %d", got, oldest)
+		}
+	}
+	assertAge()
+	if _, err := engine.PutObject(ctx, bucket, key, strings.NewReader("b"), 1, "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	assertAge()
 }

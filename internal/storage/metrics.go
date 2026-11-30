@@ -14,21 +14,29 @@ type MetricsTracker struct {
 	latencySum     float64
 	latencyBuckets [len(latencyBounds)]uint64
 
-	RequestsTotal    uint64
-	RequestErrors    uint64
-	BytesUploaded    uint64
-	BytesDownloaded  uint64
-	ActiveMultiparts int64
+	RequestsTotal         uint64
+	RequestErrors         uint64
+	BytesUploaded         uint64
+	BytesDownloaded       uint64
+	ActiveMultiparts      int64
+	MultipartStagingBytes int64
+	MultipartStagingLimit int64
 	// WebhookDropped/SyncDropped count events that were never delivered:
 	// discarded because their dispatcher's bounded queue was full, or
 	// abandoned when shutdown hit its deadline. The only prior signal for
 	// either was a log line, so an operator relying on /metrics had no way
 	// to detect silent notification/replication loss.
-	WebhookDropped uint64
-	SyncDropped    uint64
-	SyncFailures   uint64
-	SyncPending    int64
-	SyncLastScan   int64
+	WebhookDropped          uint64
+	WebhookDurableDelivered uint64
+	WebhookDurableFailed    uint64
+	SyncDropped             uint64
+	SyncFailures            uint64
+	SyncRemoteFailures      uint64
+	SyncSSECSkipped         uint64
+	SyncOldestPending       int64
+	SyncLastSuccess         int64
+	SyncPending             int64
+	SyncLastScan            int64
 
 	// Disk space caching
 	lastDiskCheck time.Time
@@ -126,9 +134,21 @@ stiva_disk_inodes_free %d
 # HELP stiva_sync_pending Number of objects awaiting replication at the start of the last scan.
 # TYPE stiva_sync_pending gauge
 stiva_sync_pending %d
-# HELP stiva_sync_failures_total Failed durable replication attempts including SSE-C skips.
+# HELP stiva_sync_failures_total Durable replication failures, including local errors and remote delivery failures.
 # TYPE stiva_sync_failures_total counter
 stiva_sync_failures_total %d
+# HELP stiva_sync_remote_failures_total Durable replication requests that failed at the remote endpoint or transport.
+# TYPE stiva_sync_remote_failures_total counter
+stiva_sync_remote_failures_total %d
+# HELP stiva_sync_sse_c_skipped_total SSE-C revisions excluded from durable replication.
+# TYPE stiva_sync_sse_c_skipped_total counter
+stiva_sync_sse_c_skipped_total %d
+# HELP stiva_sync_oldest_pending_timestamp_seconds Earliest pending enqueue timestamp observed at the start of the last scan; zero for an empty journal.
+# TYPE stiva_sync_oldest_pending_timestamp_seconds gauge
+stiva_sync_oldest_pending_timestamp_seconds %d
+# HELP stiva_sync_last_success_timestamp_seconds Last successful durable replication delivery; zero before the first delivery.
+# TYPE stiva_sync_last_success_timestamp_seconds gauge
+stiva_sync_last_success_timestamp_seconds %d
 # HELP stiva_sync_last_scan_timestamp_seconds Last completed durable replication scan.
 # TYPE stiva_sync_last_scan_timestamp_seconds gauge
 stiva_sync_last_scan_timestamp_seconds %d
@@ -152,6 +172,13 @@ stiva_bytes_downloaded_total %d
 # TYPE stiva_active_multipart_uploads gauge
 stiva_active_multipart_uploads %d
 
+# HELP stiva_multipart_staging_bytes Accounted byte length of multipart staging files when the limit is enabled.
+# TYPE stiva_multipart_staging_bytes gauge
+stiva_multipart_staging_bytes %d
+# HELP stiva_multipart_staging_limit_bytes Multipart staging limit in bytes; zero disables it.
+# TYPE stiva_multipart_staging_limit_bytes gauge
+stiva_multipart_staging_limit_bytes %d
+
 # HELP stiva_disk_total_bytes Total disk space of the storage directory in bytes.
 # TYPE stiva_disk_total_bytes gauge
 stiva_disk_total_bytes %d
@@ -164,8 +191,13 @@ stiva_disk_free_bytes %d
 # TYPE stiva_webhook_dropped_total counter
 stiva_webhook_dropped_total %d
 
+# HELP stiva_webhook_outbox_deliveries_total Outcomes of durable webhook events.
+# TYPE stiva_webhook_outbox_deliveries_total counter
+stiva_webhook_outbox_deliveries_total{outcome="delivered"} %d
+stiva_webhook_outbox_deliveries_total{outcome="failed"} %d
+
 # HELP stiva_sync_dropped_total Total replication tasks never delivered: discarded because the dispatch queue was full, or abandoned at shutdown.
 # TYPE stiva_sync_dropped_total counter
 stiva_sync_dropped_total %d
-`, inodesTotal, inodesFree, atomic.LoadInt64(&m.SyncPending), atomic.LoadUint64(&m.SyncFailures), atomic.LoadInt64(&m.SyncLastScan), reqs, errs, up, down, activeMP, diskTotalVal, diskFreeVal, webhookDropped, syncDropped)
+`, inodesTotal, inodesFree, atomic.LoadInt64(&m.SyncPending), atomic.LoadUint64(&m.SyncFailures), atomic.LoadUint64(&m.SyncRemoteFailures), atomic.LoadUint64(&m.SyncSSECSkipped), atomic.LoadInt64(&m.SyncOldestPending), atomic.LoadInt64(&m.SyncLastSuccess), atomic.LoadInt64(&m.SyncLastScan), reqs, errs, up, down, activeMP, atomic.LoadInt64(&m.MultipartStagingBytes), atomic.LoadInt64(&m.MultipartStagingLimit), diskTotalVal, diskFreeVal, webhookDropped, atomic.LoadUint64(&m.WebhookDurableDelivered), atomic.LoadUint64(&m.WebhookDurableFailed), syncDropped)
 }

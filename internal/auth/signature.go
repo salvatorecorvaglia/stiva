@@ -385,7 +385,7 @@ func parseAuthHeader(header string) (*parsedAuth, error) {
 	}
 
 	content := strings.TrimPrefix(header, "AWS4-HMAC-SHA256 ")
-	parts := strings.Split(content, ", ")
+	parts := strings.Split(content, ",")
 
 	parsed := &parsedAuth{Algorithm: "AWS4-HMAC-SHA256"}
 

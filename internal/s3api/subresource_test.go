@@ -39,7 +39,7 @@ func newSubresourceRouter(t *testing.T) (*Router, storage.Engine) {
 // through to handleDeleteObject and destroyed the object. Any S3 client calling
 // the routine no-op DeleteObjectTagging would silently lose data.
 func TestUnhandledObjectSubresourceDoesNotDelete(t *testing.T) {
-	for _, sub := range []string{"tagging", "acl", "retention", "legal-hold", "torrent"} {
+	for _, sub := range []string{"acl", "retention", "legal-hold", "torrent"} {
 		t.Run(sub, func(t *testing.T) {
 			rt, eng := newSubresourceRouter(t)
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/salvatorecorvaglia/stiva/internal/auth"
 	"github.com/salvatorecorvaglia/stiva/internal/storage"
 )
 
@@ -44,7 +45,14 @@ func (rt *Router) handleDeleteObjects(w http.ResponseWriter, r *http.Request, bu
 
 	result := DeleteObjectsResult{Xmlns: s3XmlNamespace}
 
+	grant, scoped := r.Context().Value(serviceGrantKey{}).(auth.ServiceKey)
 	for _, obj := range req.Objects {
+		if scoped && !grant.Allows(objectAction("DeleteObject", obj.VersionId), bucket, obj.Key) {
+			result.Errors = append(result.Errors, DeleteObjectError{
+				Key: obj.Key, VersionId: obj.VersionId, Code: "AccessDenied", Message: "Access Denied",
+			})
+			continue
+		}
 		if obj.Key == "" {
 			result.Errors = append(result.Errors, DeleteObjectError{
 				Key:     obj.Key,

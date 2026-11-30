@@ -149,3 +149,62 @@ func TestUsageTrackerCancelsInFlightScan(t *testing.T) {
 		t.Fatal("scan still refreshing after cancellation")
 	}
 }
+
+func TestCapacityUsesRecordedPartsAndAdvisoryThresholds(t *testing.T) {
+	engine := setupTestEngine(t)
+	ctx := t.Context()
+	const bucket = "capacity"
+	if err := engine.CreateBucket(bucket); err != nil {
+		t.Fatal(err)
+	}
+	tracker := NewUsageTrackerWithThresholds(engine, CapacityThresholds{LogicalBytes: 9, MultipartBytes: 5})
+	if tracker.FormatCapacityPrometheus() != "" {
+		t.Fatal("metrics should wait for a complete snapshot")
+	}
+	upload, err := engine.CreateMultipartUpload(ctx, bucket, "object", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first *PartInfo
+	for _, text := range []string{"old part", "hello"} {
+		first, err = engine.UploadPart(ctx, bucket, "object", upload.UploadID, 1, strings.NewReader(text), int64(len(text)))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	second, err := engine.UploadPart(ctx, bucket, "object", upload.UploadID, 2, strings.NewReader("data"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := tracker.Snapshot()
+	if snapshot.Usage.MultipartBytes != 9 || snapshot.Usage.Buckets[0].MultipartBytes != 9 ||
+		snapshot.Usage.LogicalBytes != 0 || !snapshot.Capacity.MultipartWarning || snapshot.Capacity.LogicalWarning {
+		t.Fatalf("pending capacity: %+v, %+v", snapshot.Usage, snapshot.Capacity)
+	}
+	metrics := tracker.FormatCapacityPrometheus()
+	if !strings.Contains(metrics, "stiva_storage_multipart_bytes 9\n") ||
+		!strings.Contains(metrics, "stiva_capacity_warning{area=\"multipart\"} 1\n") || strings.Contains(metrics, "bucket=") {
+		t.Fatalf("capacity metrics: %s", metrics)
+	}
+
+	_, err = engine.CompleteMultipartUpload(ctx, bucket, "object", upload.UploadID, []CompletePart{
+		{PartNumber: 1, ETag: first.ETag}, {PartNumber: 2, ETag: second.ETag},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot = tracker.Snapshot()
+	if snapshot.Usage.MultipartBytes != 0 || snapshot.Usage.CurrentBytes != 9 ||
+		snapshot.Capacity.MultipartWarning || !snapshot.Capacity.LogicalWarning {
+		t.Fatalf("published capacity: %+v, %+v", snapshot.Usage, snapshot.Capacity)
+	}
+	if _, err := engine.PutObject(ctx, bucket, "over-threshold", strings.NewReader("x"), 1, "text/plain"); err != nil {
+		t.Fatalf("advisory threshold blocked a write: %v", err)
+	}
+}

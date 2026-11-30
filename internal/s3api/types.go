@@ -209,6 +209,7 @@ type ListPartsResult struct {
 
 // ListPartXML is a single uploaded part entry.
 type ListPartXML struct {
+	multipartChecksumXML
 	PartNumber   int    `xml:"PartNumber"`
 	LastModified string `xml:"LastModified"`
 	ETag         string `xml:"ETag"`
@@ -242,18 +243,21 @@ type CompleteMultipartUploadRequest struct {
 
 // PartXML represents a part in multipart upload XML.
 type PartXML struct {
+	multipartChecksumXML
 	PartNumber int    `xml:"PartNumber"`
 	ETag       string `xml:"ETag"`
 }
 
 // CompleteMultipartUploadResult is the XML response for CompleteMultipartUpload.
 type CompleteMultipartUploadResult struct {
-	XMLName  xml.Name `xml:"CompleteMultipartUploadResult"`
-	Xmlns    string   `xml:"xmlns,attr"`
-	Location string   `xml:"Location"`
-	Bucket   string   `xml:"Bucket"`
-	Key      string   `xml:"Key"`
-	ETag     string   `xml:"ETag"`
+	multipartChecksumXML
+	ChecksumType string   `xml:"ChecksumType,omitempty"`
+	XMLName      xml.Name `xml:"CompleteMultipartUploadResult"`
+	Xmlns        string   `xml:"xmlns,attr"`
+	Location     string   `xml:"Location"`
+	Bucket       string   `xml:"Bucket"`
+	Key          string   `xml:"Key"`
+	ETag         string   `xml:"ETag"`
 }
 
 // --- CopyObject ---
@@ -269,6 +273,7 @@ type CopyObjectResult struct {
 
 // CopyPartResult is the XML response for UploadPartCopy.
 type CopyPartResult struct {
+	multipartChecksumXML
 	XMLName      xml.Name `xml:"CopyPartResult"`
 	LastModified string   `xml:"LastModified"`
 	ETag         string   `xml:"ETag"`

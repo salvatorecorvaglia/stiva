@@ -56,11 +56,12 @@ func New(cfg *config.Config) (*Server, error) {
 	var syncCfg *storage.SyncConfig
 	if cfg.SyncEndpoint != "" {
 		syncCfg = &storage.SyncConfig{
-			Endpoint:  strings.TrimSuffix(cfg.SyncEndpoint, "/"),
-			Bucket:    cfg.SyncBucket,
-			AccessKey: cfg.SyncAccessKey,
-			SecretKey: cfg.SyncSecretKey,
-			Region:    cfg.SyncRegion,
+			Endpoint:           strings.TrimSuffix(cfg.SyncEndpoint, "/"),
+			Bucket:             cfg.SyncBucket,
+			AccessKey:          cfg.SyncAccessKey,
+			SecretKey:          cfg.SyncSecretKey,
+			Region:             cfg.SyncRegion,
+			BackfillGeneration: cfg.SyncBackfillGeneration,
 		}
 	}
 
@@ -71,8 +72,18 @@ func New(cfg *config.Config) (*Server, error) {
 	}
 	engine.SetMetrics(&storage.MetricsTracker{})
 	engine.SetWebhookSecret(cfg.WebhookSecret)
+	if cfg.DurableWebhook {
+		if err := engine.ConfigureDurableWebhook(cfg.WebhookOutboxLimit); err != nil {
+			_ = engine.Close()
+			return nil, err
+		}
+	}
 	engine.SetMaxObjectSize(cfg.MaxObjectSize)
 	engine.SetDisableMinPartSize(cfg.DisableMinPartSize)
+	if err := engine.SetMultipartStagingLimit(cfg.MultipartStagingLimit); err != nil {
+		_ = engine.Close()
+		return nil, err
+	}
 
 	// Setup persistent JWT secret for Console session tracking
 	var jwtSecret []byte
@@ -112,12 +123,29 @@ func New(cfg *config.Config) (*Server, error) {
 	}
 
 	creds := auth.NewCredentials(cfg.AccessKey, cfg.SecretKey)
+	record, err := engine.GetSystemValue(auth.ServiceKeysRecord)
+	if err != nil {
+		_ = engine.Close()
+		return nil, fmt.Errorf("read service key registry: %w", err)
+	}
+	serviceKeys, err := auth.DecodeServiceKeys(record, cfg.ServiceKeySecret)
+	if err != nil {
+		_ = engine.Close()
+		return nil, err
+	}
+	for _, key := range serviceKeys {
+		if key.AccessKey == creds.AccessKey {
+			_ = engine.Close()
+			return nil, errors.New("service key conflicts with administrator access key")
+		}
+	}
 
 	// S3 API server
 	s3Router := s3api.NewRouter(s3api.RouterOptions{
 		MaxPayloadSize:   &cfg.MaxObjectSize,
 		Engine:           engine,
 		Creds:            creds,
+		ServiceKeys:      serviceKeys,
 		Region:           cfg.Region,
 		Domain:           cfg.Domain,
 		TrustProxy:       cfg.TrustProxy,
@@ -133,7 +161,10 @@ func New(cfg *config.Config) (*Server, error) {
 	}
 
 	// Web console server
-	usage := storage.NewUsageTracker(engine)
+	usage := storage.NewUsageTrackerWithThresholds(engine, storage.CapacityThresholds{
+		LogicalBytes:   cfg.LogicalWarningBytes,
+		MultipartBytes: cfg.MultipartWarningBytes,
+	})
 	consoleHandler := console.NewHandler(console.Options{
 		Usage:            usage,
 		Engine:           engine,
@@ -225,6 +256,7 @@ func (s *Server) Start() error {
 	s.s3Listener, s.consoleListener = s3Listener, consoleListener
 	if engine, ok := s.engine.(*storage.FilesystemEngine); ok {
 		engine.StartDurableReplication()
+		engine.StartDurableWebhooks()
 	}
 
 	go s.serve("S3 API", s.s3Server, s3Listener)

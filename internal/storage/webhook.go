@@ -16,6 +16,7 @@ import (
 
 // WebhookPayload represents the event payload sent to the configured webhook URL.
 type WebhookPayload struct {
+	ID        string    `json:"id,omitempty"`
 	EventName string    `json:"eventName"`
 	Bucket    string    `json:"bucket"`
 	Key       string    `json:"key"`
@@ -27,6 +28,12 @@ type WebhookPayload struct {
 
 var webhookClient = &http.Client{
 	Timeout: 5 * time.Second,
+}
+
+// Durable events are tied to the configured URL, including across restarts.
+var durableWebhookClient = &http.Client{
+	Timeout:       webhookClient.Timeout,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
 type webhookTask struct {
@@ -73,6 +80,9 @@ func (fs *FilesystemEngine) beginWebhookStop() {
 	if atomic.SwapInt32(&fs.isWebhookShuttingDown, 1) == 1 {
 		return
 	}
+	if fs.durableWebhookCancel != nil {
+		fs.durableWebhookCancel()
+	}
 	if fs.webhookQueue != nil {
 		close(fs.webhookQueue)
 	}
@@ -80,7 +90,7 @@ func (fs *FilesystemEngine) beginWebhookStop() {
 
 // triggerWebhook parses the configuration and sends the event asynchronously.
 func (fs *FilesystemEngine) triggerWebhook(eventName string, info *ObjectInfo) {
-	if fs.webhookURL == "" {
+	if fs.webhookURL == "" || fs.metadata.webhookOutboxLimit > 0 {
 		return
 	}
 
@@ -96,15 +106,7 @@ func (fs *FilesystemEngine) triggerWebhook(eventName string, info *ObjectInfo) {
 		fs.initWebhookDispatcher()
 	})
 
-	payload := WebhookPayload{
-		EventName: "s3:" + eventName,
-		Bucket:    info.Bucket,
-		Key:       info.Key,
-		Size:      info.Size,
-		ETag:      info.ETag,
-		VersionID: info.VersionID,
-		Time:      time.Now().UTC(),
-	}
+	payload := newWebhookPayload(eventName, info)
 
 	task := webhookTask{
 		url:     fs.webhookURL,
@@ -117,6 +119,19 @@ func (fs *FilesystemEngine) triggerWebhook(eventName string, info *ObjectInfo) {
 		fs.Metrics().IncWebhookDropped()
 		slog.Warn("[Webhook] Webhook queue full, dropping event", "event", eventName, "bucket", info.Bucket, "key", info.Key)
 	}
+}
+
+func newWebhookPayload(eventName string, info *ObjectInfo) WebhookPayload {
+	return WebhookPayload{
+		EventName: "s3:" + eventName,
+		Bucket:    info.Bucket,
+		Key:       info.Key,
+		Size:      info.Size,
+		ETag:      info.ETag,
+		VersionID: info.VersionID,
+		Time:      time.Now().UTC(),
+	}
+
 }
 
 const (
@@ -184,7 +199,11 @@ func (fs *FilesystemEngine) deliverWebhook(ctx context.Context, url string, data
 		req.Header.Set("X-Stiva-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
 
-	resp, err := webhookClient.Do(req)
+	client := webhookClient
+	if fs.metadata.webhookOutboxLimit > 0 {
+		client = durableWebhookClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		slog.Warn("[Webhook] Dispatch failed", "error", err)
 		return false

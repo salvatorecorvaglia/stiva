@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 )
@@ -27,10 +28,7 @@ func (r LifecycleRule) EffectivePrefix() string {
 	}
 }
 
-// Validate rejects configurations Stiva would otherwise apply more broadly
-// than the caller intended. Any filter condition the sweep does not evaluate
-// (tags, object size) is refused rather than ignored: ignoring a condition
-// turns "expire these objects" into "expire all objects under this prefix".
+// Validate checks that each rule can be evaluated without widening its scope.
 func (lc *LifecycleConfiguration) Validate() error {
 	if lc == nil || len(lc.Rules) == 0 {
 		return &S3Error{Code: "MalformedXML", Message: "The lifecycle configuration must contain at least one rule."}
@@ -52,19 +50,29 @@ func (r LifecycleRule) validate() error {
 	}
 
 	f := r.Filter
-	if f.Tag != nil || f.ObjectSizeGreaterThan != nil || f.ObjectSizeLessThan != nil {
-		return &S3Error{Code: "NotImplemented", Message: fmt.Sprintf("Rule %q: only prefix filters are supported by this server.", r.ID)}
-	}
-	if f.And != nil {
-		if len(f.And.Tags) > 0 || f.And.ObjectSizeGreaterThan != nil || f.And.ObjectSizeLessThan != nil {
-			return &S3Error{Code: "NotImplemented", Message: fmt.Sprintf("Rule %q: only prefix filters are supported by this server.", r.ID)}
-		}
-		if f.Prefix != "" {
-			return &S3Error{Code: "MalformedXML", Message: fmt.Sprintf("Rule %q: Filter cannot combine Prefix with And.", r.ID)}
+	topLevel := 0
+	for _, present := range []bool{f.Prefix != "", f.Tag != nil, f.And != nil, f.ObjectSizeGreaterThan != nil, f.ObjectSizeLessThan != nil} {
+		if present {
+			topLevel++
 		}
 	}
-	if r.Prefix != "" && (f.Prefix != "" || f.And != nil) {
-		return &S3Error{Code: "MalformedXML", Message: fmt.Sprintf("Rule %q: Prefix and Filter cannot both be specified.", r.ID)}
+	if topLevel > 1 || (r.Prefix != "" && topLevel > 0) {
+		return &S3Error{Code: "MalformedXML", Message: fmt.Sprintf("Rule %q: combine multiple filters with And; a legacy Prefix cannot be combined with Filter.", r.ID)}
+	}
+	tags, greater, less := f.objectConditions()
+	if f.And != nil && f.And.Prefix == "" && len(tags) == 0 && greater == nil && less == nil {
+		return &S3Error{Code: "MalformedXML", Message: fmt.Sprintf("Rule %q: And must contain a filter.", r.ID)}
+	}
+	if err := validateObjectTags(tags); err != nil {
+		return err
+	}
+	if greater != nil && (*greater < 0 || *greater > maxLifecycleFilterSize) ||
+		less != nil && (*less < 0 || *less > maxLifecycleFilterSize) ||
+		greater != nil && less != nil && *greater >= *less {
+		return &S3Error{Code: "InvalidArgument", Message: fmt.Sprintf("Rule %q: invalid object size bounds.", r.ID)}
+	}
+	if r.AbortIncompleteMultipartUpload != nil && (len(tags) > 0 || greater != nil || less != nil) {
+		return &S3Error{Code: "InvalidRequest", Message: fmt.Sprintf("Rule %q: incomplete uploads can only be filtered by prefix.", r.ID)}
 	}
 
 	if r.Expiration != nil && r.Expiration.Days < 0 {
@@ -77,6 +85,37 @@ func (r LifecycleRule) validate() error {
 		return &S3Error{Code: "InvalidArgument", Message: fmt.Sprintf("Rule %q: DaysAfterInitiation must be a positive integer.", r.ID)}
 	}
 	return nil
+}
+
+const maxLifecycleFilterSize int64 = 50 * 1024 * 1024 * 1024 * 1024
+
+func (f LifecycleFilter) objectConditions() (tags []LifecycleTag, greater, less *int64) {
+	if f.And != nil {
+		return f.And.Tags, f.And.ObjectSizeGreaterThan, f.And.ObjectSizeLessThan
+	}
+	if f.Tag != nil {
+		tags = []LifecycleTag{*f.Tag}
+	}
+	return tags, f.ObjectSizeGreaterThan, f.ObjectSizeLessThan
+}
+
+func (r LifecycleRule) matchesObject(info *ObjectInfo) bool {
+	if !strings.HasPrefix(info.Key, r.EffectivePrefix()) {
+		return false
+	}
+	tags, greater, less := r.Filter.objectConditions()
+	if info.IsDeleteMarker {
+		return len(tags) == 0 && greater == nil && less == nil
+	}
+	if greater != nil && info.Size <= *greater || less != nil && info.Size >= *less {
+		return false
+	}
+	for _, wanted := range tags {
+		if !slices.Contains(info.Tags, wanted) {
+			return false
+		}
+	}
+	return true
 }
 
 func (fs *FilesystemEngine) PutBucketLifecycle(bucket string, lc *LifecycleConfiguration) error {
@@ -181,7 +220,7 @@ func (fs *FilesystemEngine) CleanExpiredObjects(ctx context.Context) error {
 					if len(expiredList) >= maxExpiryBatch {
 						return errExpiryBatchFull
 					}
-					if !strings.HasPrefix(m.Key, prefix) {
+					if !rule.matchesObject(m) {
 						return nil
 					}
 					// Check if expired
@@ -202,7 +241,7 @@ func (fs *FilesystemEngine) CleanExpiredObjects(ctx context.Context) error {
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					if err := fs.expireCurrentVersion(bInfo.Name, exp.key, exp.versionID, exp.lastModified); err != nil {
+					if err := fs.expireCurrentVersion(bInfo.Name, exp.key, exp.versionID, exp.lastModified, rule); err != nil {
 						return err
 					}
 
@@ -223,7 +262,7 @@ func (fs *FilesystemEngine) CleanExpiredObjects(ctx context.Context) error {
 					if v.IsLatest {
 						return nil // Only noncurrent versions
 					}
-					if !strings.HasPrefix(v.Key, prefix) {
+					if !rule.matchesObject(v) {
 						return nil
 					}
 					if v.NoncurrentSince.IsZero() || now.Sub(v.NoncurrentSince) > cutoff {
@@ -242,7 +281,7 @@ func (fs *FilesystemEngine) CleanExpiredObjects(ctx context.Context) error {
 					if err := ctx.Err(); err != nil {
 						return err
 					}
-					if err := fs.expireNoncurrentVersion(bInfo.Name, exp.key, exp.versionID, now, cutoff); err != nil {
+					if err := fs.expireNoncurrentVersion(bInfo.Name, exp.key, exp.versionID, now, cutoff, rule); err != nil {
 						return err
 					}
 

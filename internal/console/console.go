@@ -311,9 +311,14 @@ func (h *Handler) setupRoutes() {
 		{http.MethodPost, "/api/buckets", api(h.createBucket)},
 		{http.MethodDelete, "/api/buckets/{bucket}", bucketAPI(h.deleteBucket)},
 
+		{http.MethodGet, "/api/buckets/{bucket}/webhooks/failed", bucketAPI(h.listFailedWebhooks)},
+		{http.MethodPost, "/api/buckets/{bucket}/webhooks/replay", bucketAPI(h.replayFailedWebhook)},
+		{http.MethodGet, "/api/buckets/{bucket}/quota", bucketAPI(h.getBucketQuota)},
+		{http.MethodPut, "/api/buckets/{bucket}/quota", bucketAPI(h.setBucketQuota)},
 		{http.MethodGet, "/api/buckets/{bucket}/versioning", bucketAPI(h.getVersioning)},
 		{http.MethodPost, "/api/buckets/{bucket}/versioning", bucketAPI(h.setVersioning)},
 		{http.MethodGet, "/api/buckets/{bucket}/versions", bucketAPI(h.listVersions)},
+		{http.MethodPost, "/api/buckets/{bucket}/versions/restore", bucketAPI(h.restoreVersion)},
 		{http.MethodGet, "/api/buckets/{bucket}/public", bucketAPI(h.handleGetBucketPublic)},
 		{http.MethodPost, "/api/buckets/{bucket}/public", bucketAPI(h.handleSetBucketPublic)},
 
@@ -329,6 +334,7 @@ func (h *Handler) setupRoutes() {
 		// session header: a browser navigating to it to download sends none.
 		{http.MethodGet, "/api/download/{token}", h.rateLimitMiddleware(h.apiLimiter, h.serveDownloadLink)},
 
+		{http.MethodGet, "/api/buckets/{bucket}/multipart/status", bucketAPI(h.multipartStatus)},
 		{http.MethodPost, "/api/buckets/{bucket}/multipart/initiate", bucketAPI(h.initiateMultipart)},
 		{http.MethodPost, "/api/buckets/{bucket}/multipart/upload-part", bucketAPI(h.uploadPart)},
 		{http.MethodPost, "/api/buckets/{bucket}/multipart/complete", bucketAPI(h.completeMultipart)},
@@ -973,12 +979,16 @@ func writeStorageError(w http.ResponseWriter, err error, fallback string) {
 	if errors.As(err, &s3Err) {
 		status := http.StatusBadRequest
 		switch s3Err.Code {
-		case "NoSuchBucket", "NoSuchKey", "NoSuchUpload", "NoSuchLifecycleConfiguration":
+		case "NoSuchBucket", "NoSuchKey", "NoSuchUpload", "NoSuchLifecycleConfiguration", "NoSuchWebhook":
 			status = http.StatusNotFound
 		case "BucketAlreadyOwnedByYou", "BucketAlreadyExists", "BucketNotEmpty":
 			status = http.StatusConflict
 		case "EntityTooLarge":
 			status = http.StatusRequestEntityTooLarge
+		case "MultipartStagingLimitExceeded", "WebhookOutboxFull":
+			status = http.StatusServiceUnavailable
+		case "QuotaExceeded":
+			status = http.StatusForbidden
 		}
 		writeJSON(w, status, map[string]string{"error": s3Err.Message})
 		return
@@ -1000,6 +1010,7 @@ func (h *Handler) initiateMultipart(w http.ResponseWriter, r *http.Request, buck
 	var req struct {
 		Key         string `json:"key"`
 		ContentType string `json:"contentType"`
+		Resumable   bool   `json:"resumable"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxJSONRequestBody)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": errInvalidRequest})
@@ -1013,7 +1024,11 @@ func (h *Handler) initiateMultipart(w http.ResponseWriter, r *http.Request, buck
 		req.ContentType = "application/octet-stream"
 	}
 
-	info, err := h.engine.CreateMultipartUpload(r.Context(), bucket, req.Key, req.ContentType)
+	ctx := r.Context()
+	if req.Resumable {
+		ctx = storage.WithMultipartResume(ctx)
+	}
+	info, err := h.engine.CreateMultipartUpload(ctx, bucket, req.Key, req.ContentType)
 	if err != nil {
 		writeStorageError(w, err, "failed to start multipart upload")
 		return
@@ -1135,10 +1150,11 @@ func (h *Handler) uploadPart(w http.ResponseWriter, r *http.Request, bucket stri
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"etag":       partInfo.ETag,
-		"partNumber": partInfo.PartNumber,
-	})
+	result := map[string]any{"etag": partInfo.ETag, "partNumber": partInfo.PartNumber}
+	if partInfo.Checksum != nil && partInfo.Checksum.Header == "x-amz-checksum-sha256" {
+		result["sha256"] = partInfo.Checksum.Value
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (h *Handler) completeMultipart(w http.ResponseWriter, r *http.Request, bucket string) {
@@ -1148,6 +1164,7 @@ func (h *Handler) completeMultipart(w http.ResponseWriter, r *http.Request, buck
 		Parts    []struct {
 			PartNumber int    `json:"partNumber"`
 			ETag       string `json:"etag"`
+			SHA256     string `json:"sha256"`
 		} `json:"parts"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxJSONRequestBody)).Decode(&req); err != nil {
@@ -1164,13 +1181,17 @@ func (h *Handler) completeMultipart(w http.ResponseWriter, r *http.Request, buck
 
 	var s3Parts []storage.CompletePart
 	for _, p := range req.Parts {
-		s3Parts = append(s3Parts, storage.CompletePart{
+		entry := storage.CompletePart{
 			PartNumber: p.PartNumber,
 			ETag:       p.ETag,
-		})
+		}
+		if p.SHA256 != "" {
+			entry.Checksums = map[string]string{"x-amz-checksum-sha256": p.SHA256}
+		}
+		s3Parts = append(s3Parts, entry)
 	}
 
-	info, err := h.engine.CompleteMultipartUpload(r.Context(), bucket, req.Key, req.UploadID, s3Parts)
+	info, err := h.engine.CompleteMultipartUpload(storage.WithMultipartResume(r.Context()), bucket, req.Key, req.UploadID, s3Parts)
 	if err != nil {
 		writeStorageError(w, err, "failed to complete multipart upload")
 		return
@@ -1305,6 +1326,9 @@ func (h *Handler) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	metricsStr := h.metrics.FormatPrometheus(h.dataDir)
+	if h.usage != nil {
+		metricsStr += h.usage.FormatCapacityPrometheus()
+	}
 	w.Header().Set(contentTypeHeader, "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(metricsStr))

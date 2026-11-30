@@ -171,7 +171,7 @@ func BenchmarkReplicationSlowTarget(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				if err := engine.seedReplication(); err != nil {
+				if err := engine.seedReplication(context.Background()); err != nil {
 					b.Fatal(err)
 				}
 				if err := engine.reconcilePending(context.Background()); err != nil {

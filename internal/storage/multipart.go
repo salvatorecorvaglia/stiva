@@ -40,6 +40,11 @@ func (fs *FilesystemEngine) CreateMultipartUpload(ctx context.Context, bucket, k
 		return nil, err
 	}
 
+	checksumOptions := multipartChecksumOptions(ctx)
+	if err := validateMultipartChecksum(checksumOptions.Header, checksumOptions.Type, checksumOptions); err != nil {
+		return nil, err
+	}
+
 	uploadID := uuid.New().String()
 	partDir, err := fs.multipartDir(bucket, key, uploadID)
 	if err != nil {
@@ -58,11 +63,15 @@ func (fs *FilesystemEngine) CreateMultipartUpload(ctx context.Context, bucket, k
 		return nil, err
 	}
 	meta := &MultipartMeta{
-		UploadID:    uploadID,
-		Bucket:      bucket,
-		Key:         key,
-		ContentType: contentType,
-		Created:     time.Now().UTC(),
+		Resumable:      multipartResumeEnabled(ctx),
+		UploadID:       uploadID,
+		Bucket:         bucket,
+		Key:            key,
+		ContentType:    contentType,
+		UserMetadata:   userMetadataFromContext(ctx).values,
+		Created:        time.Now().UTC(),
+		ChecksumHeader: checksumOptions.Header,
+		ChecksumType:   checksumOptions.Type,
 	}
 	// The SSE-C mode is fixed here, once. Only the algorithm and key MD5 are
 	// kept; the key itself is never stored (see MultipartMeta).
@@ -172,20 +181,21 @@ func (fs *FilesystemEngine) UploadPart(ctx context.Context, bucket, key, uploadI
 		return nil, err
 	}
 	committed := false
-	defer func() {
-		if !committed {
-			os.Remove(partPath)
-		}
-	}()
-
 	tmpFile, err := os.CreateTemp(partDir, ".part-tmp-*")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create temp part file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
+	raw, staging := fs.stageMultipart(tmpFile)
 	defer func() {
 		tmpFile.Close()
-		os.Remove(tmpPath)
+		tempRemoved := removeMultipartStagingFile(tmpPath)
+		if !committed {
+			partRemoved := removeMultipartStagingFile(partPath)
+			if tempRemoved && partRemoved {
+				staging.release()
+			}
+		}
 	}()
 
 	var iv []byte
@@ -194,12 +204,12 @@ func (fs *FilesystemEngine) UploadPart(ctx context.Context, bucket, key, uploadI
 		if _, err := io.ReadFull(rand.Reader, iv); err != nil {
 			return nil, fmt.Errorf(errFailedGenerateIV, err)
 		}
-		if _, err := tmpFile.Write(iv); err != nil {
+		if _, err := raw.Write(iv); err != nil {
 			return nil, fmt.Errorf("failed to write IV: %w", err)
 		}
 	}
 
-	bufWriter := bufio.NewWriterSize(tmpFile, 64*1024)
+	bufWriter := bufio.NewWriterSize(raw, 64*1024)
 	var out io.Writer = bufWriter
 
 	if ssecParams != nil {
@@ -216,7 +226,15 @@ func (fs *FilesystemEngine) UploadPart(ctx context.Context, bucket, key, uploadI
 	if fs.maxObjectSize > 0 {
 		capped = io.LimitReader(reader, fs.maxObjectSize+1)
 	}
-	written, err := io.Copy(io.MultiWriter(out, hash), capped)
+	if err := validateMultipartChecksum(meta.ChecksumHeader, meta.checksumType(), MultipartChecksumOptions{}); err != nil {
+		return nil, err
+	}
+	checksumHeader := meta.ChecksumHeader
+	if meta.Resumable && checksumHeader == "" {
+		checksumHeader = "x-amz-checksum-sha256"
+	}
+	out, partChecksum := multipartChecksumWriter(io.MultiWriter(out, hash), checksumHeader)
+	written, err := io.Copy(out, capped)
 	if err != nil {
 		return nil, fmt.Errorf("failed to write part data: %w", err)
 	}
@@ -255,6 +273,7 @@ func (fs *FilesystemEngine) UploadPart(ctx context.Context, bucket, key, uploadI
 		PartNumber: partNumber,
 		ETag:       etag,
 		Size:       written,
+		Checksum:   partChecksum(),
 	}
 
 	// 2. Lock briefly at the end to update metadata
@@ -290,9 +309,12 @@ func (fs *FilesystemEngine) UploadPart(ctx context.Context, bucket, key, uploadI
 	}
 
 	committed = true
+	staging.commitPart(partPath)
 	if previous != nil {
 		if oldPath, err := partDataPath(partDir, *previous); err == nil {
-			removeObjectFile(oldPath)
+			if removeMultipartStagingFile(oldPath) {
+				fs.multipartStaging.releasePart(oldPath)
+			}
 		}
 	}
 	fs.Metrics().AddUploaded(written)
@@ -311,11 +333,26 @@ func (fs *FilesystemEngine) CompleteMultipartUpload(ctx context.Context, bucket,
 	unlock := fs.lockUpload(uploadID)
 	defer unlock()
 
+	if multipartResumeEnabled(ctx) && uploadID != "" {
+		current, err := fs.metadata.GetObjectMeta(bucket, key, "")
+		if err == nil && !current.IsDeleteMarker && current.MultipartUploadID == uploadID {
+			return current, nil
+		}
+		if err != nil && !errors.Is(err, errObjectMetaNotFound) {
+			return nil, err
+		}
+	}
+
 	meta, err := fs.metadata.GetMultipartMeta(bucket, key, uploadID)
 	if errors.Is(err, errMultipartMetaNotFound) {
 		return nil, &S3Error{Code: "NoSuchUpload", Message: errUploadNotFound}
 	}
 	if err != nil {
+		return nil, err
+	}
+
+	checksumOptions := multipartChecksumOptions(ctx)
+	if err := validateMultipartChecksum(meta.ChecksumHeader, meta.checksumType(), checksumOptions); err != nil {
 		return nil, err
 	}
 
@@ -376,6 +413,20 @@ func (fs *FilesystemEngine) CompleteMultipartUpload(ctx context.Context, bucket,
 			return nil, &S3Error{Code: "InvalidPart", Message: fmt.Sprintf("ETag mismatch for part %d. Expected %s, got %s.", part.PartNumber, uETag, reqETag)}
 		}
 
+		if meta.checksumType() == "COMPOSITE" && part.PartNumber != i+1 {
+			return nil, &S3Error{Code: "InvalidPartOrder", Message: "Composite checksum parts must be consecutive starting at 1."}
+		}
+		header := meta.ChecksumHeader
+		if header == "" && meta.Resumable {
+			header = "x-amz-checksum-sha256"
+		}
+		if header != "" && (meta.checksumType() == "COMPOSITE" || len(part.Checksums) > 0) {
+			want := part.Checksums[header]
+			if len(part.Checksums) != 1 || want == "" || uPart.Checksum == nil || uPart.Checksum.Value != want {
+				return nil, &S3Error{Code: "InvalidPart", Message: fmt.Sprintf("Checksum mismatch for part %d.", part.PartNumber)}
+			}
+		}
+
 		// Enforce minimum part size of 5MB for all parts except the last one
 		if !fs.disableMinPartSize && i < len(parts)-1 {
 			if uPart.Size < 5*1024*1024 {
@@ -417,20 +468,35 @@ func (fs *FilesystemEngine) CompleteMultipartUpload(ctx context.Context, bucket,
 		return nil, fmt.Errorf("failed to create temp file: %w", err)
 	}
 	tmpPath := tmpFile.Name()
+	out, staging := fs.stageMultipart(tmpFile)
+	attemptedPublication := false
+	published := false
 	defer func() {
 		tmpFile.Close()
-		os.Remove(tmpPath)
+		tempRemoved := removeMultipartStagingFile(tmpPath)
+		if published {
+			return
+		}
+		// A durability error can happen between rename and metadata commit.
+		// The unreferenced blob still occupies staging bytes until removed.
+		blobRemoved := !attemptedPublication || removeMultipartStagingFile(blobPath)
+		if tempRemoved && blobRemoved {
+			staging.release()
+		}
 	}()
-
-	var out io.Writer = tmpFile
 	var gzipWriter *gzip.Writer
+	defer func() {
+		if gzipWriter != nil {
+			gzipWriterPool.Put(gzipWriter)
+		}
+	}()
 
 	if meta.SSECustomerAlgorithm != "" {
 		newIV := make([]byte, 16)
 		if _, err := io.ReadFull(rand.Reader, newIV); err != nil {
 			return nil, fmt.Errorf(errFailedGenerateIV, err)
 		}
-		if _, err := tmpFile.Write(newIV); err != nil {
+		if _, err := out.Write(newIV); err != nil {
 			return nil, fmt.Errorf("failed to write IV: %w", err)
 		}
 
@@ -468,6 +534,20 @@ func (fs *FilesystemEngine) CompleteMultipartUpload(ctx context.Context, bucket,
 		return nil, err
 	}
 
+	var digest *ObjectChecksum
+	var assembledChecksum func() *ObjectChecksum
+	switch meta.checksumType() {
+	case "COMPOSITE":
+		digest, err = assembleCompositeChecksum(meta.ChecksumHeader, parts, uploadedParts)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkCompletedChecksum(digest, checksumOptions.Expected); err != nil {
+			return nil, err
+		}
+	case "FULL_OBJECT":
+		out, assembledChecksum = multipartChecksumWriter(out, meta.ChecksumHeader)
+	}
 	var totalSize int64
 	partDir, err := fs.multipartDir(bucket, key, uploadID)
 	if err != nil {
@@ -525,11 +605,17 @@ func (fs *FilesystemEngine) CompleteMultipartUpload(ctx context.Context, bucket,
 		totalSize += n
 	}
 
+	if assembledChecksum != nil {
+		digest = assembledChecksum()
+		if err := checkCompletedChecksum(digest, checksumOptions.Expected); err != nil {
+			return nil, err
+		}
+	}
+
 	if gzipWriter != nil {
 		if err := gzipWriter.Close(); err != nil {
 			return nil, fmt.Errorf("failed to close gzip writer: %w", err)
 		}
-		gzipWriterPool.Put(gzipWriter)
 	}
 
 	if err := tmpFile.Sync(); err != nil {
@@ -572,10 +658,16 @@ func (fs *FilesystemEngine) CompleteMultipartUpload(ctx context.Context, bucket,
 		Key:          key,
 		Size:         totalSize,
 		ETag:         etag,
+		Checksum:     digest,
 		ContentType:  contentType,
+		UserMetadata: meta.UserMetadata,
 		LastModified: time.Now().UTC(),
 		VersionID:    versionID,
 		Compressed:   compressed,
+	}
+
+	if meta.Resumable {
+		info.MultipartUploadID = uploadID
 	}
 
 	if meta.SSECustomerAlgorithm != "" {
@@ -583,9 +675,16 @@ func (fs *FilesystemEngine) CompleteMultipartUpload(ctx context.Context, bucket,
 		info.SSECustomerKeyMD5 = meta.SSECustomerKeyMD5
 	}
 
-	if err := fs.commitObject(tmpPath, blobID, blobPath, info); err != nil {
+	if err := fs.checkWriteConditions(ctx, bucket, key); err != nil {
 		return nil, err
 	}
+	attemptedPublication = true
+	if err := fs.commitObject(tmpPath, blobID, blobPath, info, "ObjectCreated:CompleteMultipartUpload"); err != nil {
+		return nil, err
+	}
+
+	published = true
+	staging.release()
 
 	// Publication is committed. Report maintenance failures without making a
 	// successful completion look retryable; keep pending metadata/gauge intact.
@@ -595,7 +694,7 @@ func (fs *FilesystemEngine) CompleteMultipartUpload(ctx context.Context, bucket,
 		fs.Metrics().DecActiveMultiparts()
 		uploadPath, err := fs.multipartUploadPath(bucket, uploadID)
 		if err == nil {
-			err = removeUploadDir(uploadPath)
+			err = fs.removeMultipartStagingDir(uploadPath)
 		}
 		if err != nil {
 			slog.Error("Failed to remove completed multipart data", "error", err, "bucket", bucket, "uploadID", uploadID)
@@ -653,7 +752,7 @@ func (fs *FilesystemEngine) AbortMultipartUpload(bucket, key, uploadID string) e
 	if err != nil {
 		return &S3Error{Code: "InvalidArgument", Message: err.Error()}
 	}
-	if err := removeUploadDir(uploadPath); err != nil {
+	if err := fs.removeMultipartStagingDir(uploadPath); err != nil {
 		return fmt.Errorf("remove multipart data: %w", err)
 	}
 	err = fs.metadata.DeleteMultipartMeta(bucket, key, uploadID)

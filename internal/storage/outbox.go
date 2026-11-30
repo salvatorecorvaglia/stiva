@@ -16,23 +16,62 @@ import (
 )
 
 var replicationBucket = []byte("replication-pending")
+var replicationLegacyObservedKey = []byte("replication_legacy_observed_at")
+
+func pendingSince(value []byte, legacySince int64) (int64, error) {
+	switch len(value) {
+	case 8:
+		return legacySince, nil
+	case 16:
+		return int64(binary.BigEndian.Uint64(value[8:])), nil
+	default:
+		return 0, errors.New("invalid replication journal entry")
+	}
+}
+
+func legacyPendingSince(tx *bolt.Tx, fallback int64) int64 {
+	if stats := tx.Bucket(statsBucket); stats != nil {
+		if raw := stats.Get(replicationLegacyObservedKey); len(raw) == 8 {
+			return int64(binary.BigEndian.Uint64(raw))
+		}
+	}
+	return fallback
+}
 
 // markReplication is part of the object's metadata transaction: either both
 // commit, or neither does. Revisions prevent an old delivery clearing new work.
 func (m *MetadataStore) markReplication(tx *bolt.Tx, key string) error {
 	if !m.replication {
+		// A change made while replication is disabled is not journaled.
+		// Invalidate a previous checkpoint so reenabling scans current state.
+		if stats := tx.Bucket(statsBucket); stats != nil && stats.Get(replicationBackfillKey) != nil {
+			return stats.Delete(replicationBackfillKey)
+		}
 		return nil
 	}
-	b, err := tx.CreateBucketIfNotExists(replicationBucket)
-	if err != nil {
-		return err
+	b := tx.Bucket(replicationBucket)
+	if b == nil {
+		var err error
+		b, err = tx.CreateBucketIfNotExists(replicationBucket)
+		if err != nil {
+			return err
+		}
 	}
 	seq, err := b.NextSequence()
 	if err != nil {
 		return err
 	}
-	var revision [8]byte
-	binary.BigEndian.PutUint64(revision[:], seq)
+	now := time.Now().Unix()
+	since := now
+	if pending := b.Get([]byte(key)); pending != nil {
+		since, err = pendingSince(pending, legacyPendingSince(tx, now))
+		if err != nil {
+			return err
+		}
+	}
+	var revision [16]byte
+	binary.BigEndian.PutUint64(revision[:8], seq)
+	binary.BigEndian.PutUint64(revision[8:], uint64(since))
 	return b.Put([]byte(key), revision[:])
 }
 
@@ -53,8 +92,8 @@ func (fs *FilesystemEngine) StartDurableReplication() {
 		fs.syncWG.Add(1)
 		go func() {
 			defer fs.syncWG.Done()
-			// Backfill pre-existing objects on every start. Existing tombstones stay
-			// pending; only a successful remote request acknowledges them.
+			// The saved cursor avoids repeating earlier backfill pages.
+			// Existing revisions keep their enqueue time.
 			seeded := false
 			timer := time.NewTicker(5 * time.Second)
 			defer timer.Stop()
@@ -65,7 +104,10 @@ func (fs *FilesystemEngine) StartDurableReplication() {
 				default:
 				}
 				if !seeded {
-					if err := fs.seedReplication(); err != nil {
+					if err := fs.seedReplication(fs.dispatchContext()); err != nil {
+						if errors.Is(err, context.Canceled) {
+							return
+						}
 						slog.Error("[Sync] Backfill failed; retrying next scan", "error", err)
 						fs.Metrics().IncSyncFailure()
 					} else {
@@ -86,24 +128,35 @@ func (fs *FilesystemEngine) StartDurableReplication() {
 	})
 }
 
-func (fs *FilesystemEngine) seedReplication() error {
+func (fs *FilesystemEngine) reconcilePending(ctx context.Context) error {
 	buckets, err := fs.metadata.ListBuckets()
 	if err != nil {
 		return err
 	}
+	var total, oldest int64
+	scannedAt := time.Now().Unix()
 	for _, bucket := range buckets {
 		db, release, err := fs.metadata.acquireBucketDB(bucket.Name)
 		if err != nil {
 			return err
 		}
-		err = db.Update(func(tx *bolt.Tx) error {
-			return tx.Bucket(objectsBucket).ForEach(func(_, v []byte) error {
-				var info ObjectInfo
-				if err := json.Unmarshal(v, &info); err != nil {
+		err = db.View(func(tx *bolt.Tx) error {
+			b := tx.Bucket(replicationBucket)
+			if b == nil {
+				return nil
+			}
+			legacy := legacyPendingSince(tx, scannedAt)
+			return b.ForEach(func(_, value []byte) error {
+				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if info.IsLatest {
-					return fs.metadata.markReplication(tx, info.Key)
+				since, err := pendingSince(value, legacy)
+				if err != nil {
+					return err
+				}
+				total++
+				if oldest == 0 || since < oldest {
+					oldest = since
 				}
 				return nil
 			})
@@ -113,32 +166,8 @@ func (fs *FilesystemEngine) seedReplication() error {
 			return err
 		}
 	}
-	return nil
-}
-
-func (fs *FilesystemEngine) reconcilePending(ctx context.Context) error {
-	buckets, err := fs.metadata.ListBuckets()
-	if err != nil {
-		return err
-	}
-	var total int64
-	for _, bucket := range buckets {
-		db, release, err := fs.metadata.acquireBucketDB(bucket.Name)
-		if err != nil {
-			return err
-		}
-		err = db.View(func(tx *bolt.Tx) error {
-			if b := tx.Bucket(replicationBucket); b != nil {
-				total += int64(b.Stats().KeyN)
-			}
-			return nil
-		})
-		release()
-		if err != nil {
-			return err
-		}
-	}
 	atomic.StoreInt64(&fs.Metrics().SyncPending, total)
+	atomic.StoreInt64(&fs.Metrics().SyncOldestPending, oldest)
 	for _, bucket := range buckets {
 		var after []byte
 		for {
@@ -245,22 +274,41 @@ func (fs *FilesystemEngine) deliverPending(ctx context.Context, bucket string, i
 	}
 	req, err := prepareSyncRequest(ctx, fs, fs.syncConfig, bucket, item.key, op)
 	unlock()
-	if err != nil {
+	skipped := errors.Is(err, errSkipSSEC)
+	if err != nil && !skipped {
 		return err
 	}
-	if err := sendSyncRequest(fs.syncClient, fs.syncConfig, req); err != nil {
-		return err
+	if !skipped {
+		if err := sendSyncRequest(fs.syncClient, fs.syncConfig, req); err != nil {
+			if ctx.Err() == nil {
+				atomic.AddUint64(&fs.Metrics().SyncRemoteFailures, 1)
+			}
+			return err
+		}
 	}
-	return db.Update(func(tx *bolt.Tx) error {
+	acknowledged := false
+	if err := db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(replicationBucket)
 		if b == nil {
 			return errors.New("replication journal missing")
 		}
 		if bytes.Equal(b.Get([]byte(item.key)), item.revision) {
+			acknowledged = true
 			return b.Delete([]byte(item.key))
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if skipped {
+		if acknowledged {
+			atomic.AddUint64(&fs.Metrics().SyncSSECSkipped, 1)
+			slog.Warn("[Sync] SSE-C revision excluded; mirror may be stale", "bucket", bucket, "key", item.key)
+		}
+		return nil
+	}
+	atomic.StoreInt64(&fs.Metrics().SyncLastSuccess, time.Now().Unix())
+	return nil
 }
 
 // CheckReady tests database reads and durable writes on the storage volume.

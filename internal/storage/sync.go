@@ -19,11 +19,12 @@ import (
 
 // SyncConfig holds S3 replication target credentials and endpoint.
 type SyncConfig struct {
-	Endpoint  string
-	Bucket    string
-	AccessKey string
-	SecretKey string
-	Region    string
+	Endpoint           string
+	Bucket             string
+	AccessKey          string
+	SecretKey          string
+	Region             string
+	BackfillGeneration string
 }
 
 type syncTask struct {

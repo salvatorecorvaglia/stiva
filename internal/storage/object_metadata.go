@@ -21,6 +21,14 @@ func objectMetaKeyVersion(bucket, key, versionID string) []byte {
 
 // PutObjectMeta stores object metadata (both the latest pointer and the historical record).
 func (m *MetadataStore) PutObjectMeta(info *ObjectInfo) error {
+	event := "ObjectCreated:Put"
+	if info.IsDeleteMarker {
+		event = "ObjectRemoved:DeleteMarkerCreated"
+	}
+	return m.putObjectMeta(info, event)
+}
+
+func (m *MetadataStore) putObjectMeta(info *ObjectInfo, event string) error {
 	unlock := m.acquireBucketLock(info.Bucket, false)
 	defer unlock()
 	db, releasedb, err := m.acquireBucketDB(info.Bucket)
@@ -28,12 +36,14 @@ func (m *MetadataStore) PutObjectMeta(info *ObjectInfo) error {
 		return err
 	}
 	defer releasedb()
-	return db.Update(func(tx *bolt.Tx) error {
+	return updateQuotaObjects(db, func(tx *bolt.Tx, b *quotaRecords) error {
 		if err := m.markReplication(tx, info.Key); err != nil {
 			return err
 		}
-		b := tx.Bucket(objectsBucket)
 
+		if err := m.enqueueWebhook(tx, event, info); err != nil {
+			return err
+		}
 		info.IsLatest = true
 
 		// Update old latest version if present
@@ -85,7 +95,7 @@ func (m *MetadataStore) PutObjectMeta(info *ObjectInfo) error {
 
 // deleteVersionRecords removes every historical version record for a key,
 // leaving the latest-version pointer untouched.
-func deleteVersionRecords(b *bolt.Bucket, bucket, key string) error {
+func deleteVersionRecords(b *quotaRecords, bucket, key string) error {
 	prefix := []byte(bucket + "\x00" + key + "\x00")
 	c := b.Cursor()
 
@@ -147,6 +157,10 @@ func (m *MetadataStore) GetObjectMeta(bucket, key, versionID string) (*ObjectInf
 // DeleteObjectMeta removes object metadata. If versionID is specified, deletes only that version.
 // If latest is deleted, updates the latest pointer to the next newest version in history.
 func (m *MetadataStore) DeleteObjectMeta(bucket, key, versionID string) error {
+	return m.deleteObjectMeta(bucket, key, versionID, &ObjectInfo{Bucket: bucket, Key: key, VersionID: versionID})
+}
+
+func (m *MetadataStore) deleteObjectMeta(bucket, key, versionID string, removed *ObjectInfo) error {
 	unlock := m.acquireBucketLock(bucket, false)
 	defer unlock()
 	db, releasedb, err := m.acquireBucketDB(bucket)
@@ -154,11 +168,13 @@ func (m *MetadataStore) DeleteObjectMeta(bucket, key, versionID string) error {
 		return err
 	}
 	defer releasedb()
-	return db.Update(func(tx *bolt.Tx) error {
+	return updateQuotaObjects(db, func(tx *bolt.Tx, b *quotaRecords) error {
 		if err := m.markReplication(tx, key); err != nil {
 			return err
 		}
-		b := tx.Bucket(objectsBucket)
+		if err := m.enqueueWebhook(tx, "ObjectRemoved:Delete", removed); err != nil {
+			return err
+		}
 		if versionID != "" {
 			// Delete specific version
 			err = b.Delete(objectMetaKeyVersion(bucket, key, versionID))

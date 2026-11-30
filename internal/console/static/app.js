@@ -20,6 +20,7 @@
         logout,
         errorFrom,
         setUploadProgress,
+        confirmRestart: (...args) => confirmPremium(...args),
     });
 
     const browserState = window.StivaBrowser.createBrowserState();
@@ -339,14 +340,17 @@
             '#usage-objects',
             '#usage-versions',
             '#usage-free',
+            '#usage-multipart',
         ])
             $(selector).textContent = '—';
         $('#usage-breakdown').textContent = 'Current and previous versions';
         $('#usage-markers').textContent = 'Delete markers counted separately';
         $('#usage-disk-total').textContent = 'Storage volume';
+        $('#usage-capacity-warning').hidden = true;
+        $('#usage-capacity-warning').textContent = '';
         $('#usage-status').textContent = 'Calculating storage usage…';
         $('#bucket-usage-body').innerHTML =
-            '<tr><td colspan="7">Calculating storage usage…</td></tr>';
+            '<tr><td colspan="8">Calculating storage usage…</td></tr>';
         poll();
     }
 
@@ -360,6 +364,20 @@
         $('#usage-objects').textContent = count(usage.objects);
         $('#usage-versions').textContent = count(usage.versions);
         $('#usage-markers').textContent = `${count(usage.deleteMarkers)} delete markers`;
+        $('#usage-multipart').textContent = formatSize(usage.multipartBytes ?? 0);
+        const capacity = snapshot.capacity;
+        const warnings = [];
+        if (capacity?.logicalWarning)
+            warnings.push(
+                `Stored data reached its ${formatSize(capacity.logicalWarningBytes)} warning threshold.`,
+            );
+        if (capacity?.multipartWarning)
+            warnings.push(
+                `Multipart data reached its ${formatSize(capacity.multipartWarningBytes)} warning threshold.`,
+            );
+        const warning = $('#usage-capacity-warning');
+        warning.hidden = !warnings.length;
+        warning.textContent = warnings.join(' ');
         $('#usage-free').textContent = formatSize(usage.diskFreeBytes);
         $('#usage-disk-total').textContent =
             `of ${formatSize(usage.diskTotalBytes)} on the storage volume`;
@@ -369,7 +387,7 @@
         const body = $('#bucket-usage-body');
         body.replaceChildren();
         if (!usage.buckets.length) {
-            body.innerHTML = '<tr><td colspan="7">No buckets in this snapshot.</td></tr>';
+            body.innerHTML = '<tr><td colspan="8">No buckets in this snapshot.</td></tr>';
         }
         for (const bucket of usage.buckets) {
             const row = document.createElement('tr');
@@ -388,6 +406,7 @@
                 formatSize(bucket.currentBytes),
                 formatSize(bucket.previousBytes),
                 formatSize(bucket.logicalBytes),
+                formatSize(bucket.multipartBytes ?? 0),
             ]) {
                 const cell = document.createElement('td');
                 cell.textContent = value;
@@ -569,7 +588,17 @@
         lifecycleRules.forEach((rule, index) => {
             const row = document.createElement('div');
             row.className = 'form-group';
-            const prefix = rule.prefix || rule.filter?.and?.prefix || rule.filter?.prefix || '';
+            const filter = rule.filter?.and ?? rule.filter;
+            const prefix = rule.prefix || filter?.prefix;
+            const conditions = [];
+            if (prefix) conditions.push(`prefix ${prefix}`);
+            for (const tag of filter?.tags ?? (filter?.tag ? [filter.tag] : [])) {
+                conditions.push(`tag ${tag.key}=${tag.value}`);
+            }
+            if (filter?.objectSizeGreaterThan != null)
+                conditions.push(`size > ${filter.objectSizeGreaterThan} B`);
+            if (filter?.objectSizeLessThan != null)
+                conditions.push(`size < ${filter.objectSizeLessThan} B`);
             const description = document.createElement('p');
             const actions = [];
             if (rule.expiration?.days) actions.push(`objects: ${rule.expiration.days} days`);
@@ -581,7 +610,7 @@
                 actions.push(
                     `incomplete uploads: ${rule.abortIncompleteMultipartUpload.daysAfterInitiation} days`,
                 );
-            description.textContent = `${rule.id || 'Unnamed rule'} — ${rule.status} — ${prefix || 'All objects'} — ${actions.join(', ') || 'No expiration action'}`;
+            description.textContent = `${rule.id || 'Unnamed rule'} — ${rule.status} — ${conditions.join(', ') || 'All objects'} — ${actions.join(', ') || 'No expiration action'}`;
             const toggle = document.createElement('button');
             toggle.type = 'button';
             toggle.className = 'btn btn-secondary btn-sm';
@@ -718,9 +747,78 @@
                     downloadObject(item.key, item.versionId || 'null', bucket),
                 );
                 row.append(download);
+                if (!item.isLatest && versioningStatus === 'Enabled') {
+                    const restore = document.createElement('button');
+                    restore.type = 'button';
+                    restore.className = 'btn btn-secondary btn-sm';
+                    restore.textContent = 'Restore as New Version';
+                    restore.addEventListener('click', () => {
+                        restore.disabled = true;
+                        renderVersionRestore(row, restore, bucket, item);
+                    });
+                    row.append(restore);
+                }
             }
             list.append(row);
         }
+    }
+
+    function renderVersionRestore(row, trigger, bucket, item) {
+        const form = document.createElement('form');
+        const versionId = item.versionId || 'null';
+        const description = document.createElement('p');
+        description.textContent = `Restore "${bucket}/${item.key}" from version ${versionId}?`;
+        form.append(description);
+        const input = document.createElement('input');
+        if (item.encrypted) {
+            input.type = 'password';
+            input.required = true;
+            input.autocomplete = 'off';
+            input.setAttribute('aria-label', 'Base64 SSE-C customer key');
+            form.append(input);
+        }
+        const confirm = document.createElement('button');
+        confirm.type = 'submit';
+        confirm.className = 'btn btn-primary btn-sm';
+        confirm.textContent = 'Confirm restore';
+        const cancel = document.createElement('button');
+        cancel.type = 'button';
+        cancel.className = 'btn btn-secondary btn-sm';
+        cancel.textContent = 'Cancel';
+        cancel.addEventListener('click', () => {
+            form.remove();
+            trigger.disabled = false;
+            trigger.focus();
+        });
+        form.append(confirm, cancel);
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            confirm.disabled = true;
+            cancel.disabled = true;
+            const customerKey = input.value.trim();
+            input.value = '';
+            const generation = versionsGeneration;
+            try {
+                const response = await api(
+                    'POST',
+                    `/api/buckets/${encodeURIComponent(bucket)}/versions/restore`,
+                    { key: item.key, versionId, customerKey },
+                );
+                if (!response.ok)
+                    throw new Error(await errorFrom(response, 'Failed to restore version'));
+                showToast('Version restored', 'success');
+                if (generation === versionsGeneration && bucket === versionsBucket)
+                    await loadVersions();
+                if (bucket === browserState.state.bucket) loadObjects();
+            } catch (error) {
+                showToast(error.message, 'error');
+            } finally {
+                form.remove();
+                trigger.disabled = false;
+            }
+        });
+        row.append(form);
+        (item.encrypted ? input : confirm).focus();
     }
 
     async function loadVersions(next = false) {
@@ -1612,6 +1710,11 @@
                 URL.revokeObjectURL(currentPreviewBlobURL);
                 currentPreviewBlobURL = '';
             }
+        }
+        if (id === 'versioning-modal') {
+            modal.querySelectorAll('input[type=password]').forEach((input) => {
+                input.value = '';
+            });
         }
         if (id === 'share-modal') {
             shareTargetKey = '';

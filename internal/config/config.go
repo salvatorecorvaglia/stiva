@@ -55,8 +55,12 @@ type Config struct {
 	SyncSecretKey string
 	// SyncRegion is the replication region.
 	SyncRegion string
+	// SyncBackfillGeneration can request a new scan of the same mirror.
+	SyncBackfillGeneration string
 	// WebhookURL is the webhook notifications URL destination.
-	WebhookURL string
+	WebhookURL         string
+	DurableWebhook     bool
+	WebhookOutboxLimit int
 	// WebhookSecret signs outgoing webhook payloads (HMAC-SHA256) so
 	// receivers can authenticate them.
 	WebhookSecret string
@@ -65,6 +69,8 @@ type Config struct {
 	// JWTSecret signs console session tokens. Empty means a random secret is
 	// generated (and persisted) at startup instead.
 	JWTSecret string
+	// ServiceKeySecret encrypts the optional S3 service key registry.
+	ServiceKeySecret string
 	// MetricsToken, if set, is the bearer token required to read /metrics
 	// independent of a console session.
 	MetricsToken string
@@ -72,7 +78,10 @@ type Config struct {
 	// part, enforced by the storage engine itself regardless of signing mode
 	// (a client sending UNSIGNED-PAYLOAD bypasses the SigV4 layer's own
 	// size check entirely). Zero disables the cap.
-	MaxObjectSize int64
+	MaxObjectSize         int64
+	LogicalWarningBytes   int64
+	MultipartWarningBytes int64
+	MultipartStagingLimit int64
 	// DisableMinPartSize turns off the S3 rule that every multipart part
 	// except the last must be at least 5MB. Useful for development and
 	// testing; it should not be set in production.
@@ -175,6 +184,14 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf("STIVA_MULTIPART_EXPIRY must be at least %v (got %v)", minMultipartExpiry, c.MultipartExpiry))
 	}
 
+	if c.LogicalWarningBytes < 0 || c.MultipartWarningBytes < 0 {
+		errs = append(errs, errors.New("capacity warning thresholds must not be negative"))
+	}
+
+	if c.MultipartStagingLimit < 0 {
+		errs = append(errs, errors.New("STIVA_MULTIPART_STAGING_LIMIT_BYTES must not be negative"))
+	}
+
 	if c.MaxObjectSize < 0 {
 		errs = append(errs, errors.New("STIVA_MAX_OBJECT_SIZE must not be negative (0 disables the cap)"))
 	}
@@ -196,6 +213,10 @@ func (c *Config) Validate() error {
 	}
 
 	// Replication needs a complete set of credentials to be usable at all.
+	if c.DurableWebhook && (c.WebhookURL == "" || c.WebhookOutboxLimit < 1 || c.WebhookOutboxLimit > 100000) {
+		errs = append(errs, errors.New("durable webhooks require STIVA_WEBHOOK_URL and STIVA_WEBHOOK_OUTBOX_LIMIT between 1 and 100000"))
+	}
+
 	if c.SyncEndpoint != "" {
 		if c.SyncBucket == "" {
 			errs = append(errs, errors.New("STIVA_SYNC_BUCKET is required when STIVA_SYNC_ENDPOINT is set"))
@@ -378,6 +399,17 @@ func Load() *Config {
 		MetricsToken:   envOrDefault("STIVA_METRICS_TOKEN", ""),
 		MaxObjectSize:  int64Var("STIVA_MAX_OBJECT_SIZE", 5*1024*1024*1024), // 5GiB, the S3 single-PUT maximum
 		TrustProxy:     boolVar("STIVA_TRUST_PROXY"),
+
+		SyncBackfillGeneration: envOrDefault("STIVA_SYNC_BACKFILL_GENERATION", ""),
+
+		DurableWebhook:     boolVar("STIVA_WEBHOOK_DURABLE"),
+		WebhookOutboxLimit: intVar("STIVA_WEBHOOK_OUTBOX_LIMIT", 5000),
+
+		ServiceKeySecret: envOrDefault("STIVA_SERVICE_KEY_SECRET", ""),
+
+		LogicalWarningBytes:   int64Var("STIVA_LOGICAL_WARNING_BYTES", 0),
+		MultipartWarningBytes: int64Var("STIVA_MULTIPART_WARNING_BYTES", 0),
+		MultipartStagingLimit: int64Var("STIVA_MULTIPART_STAGING_LIMIT_BYTES", 0),
 
 		// Read through boolVar like every other flag. This was the one
 		// documented variable read directly with os.Getenv, deep in

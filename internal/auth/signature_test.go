@@ -88,6 +88,17 @@ func TestVerifyValidSignature(t *testing.T) {
 	}
 }
 
+func TestVerifySignatureWithoutCommaSpaces(t *testing.T) {
+	creds := NewCredentials("fixture-access-key", "fixture-secret-key")
+	req := httptest.NewRequest(http.MethodGet, "http://localhost:9000/bucket/key", nil)
+	signRequest(req, creds, "us-east-1", "s3", time.Now().UTC())
+	req.Header.Set("Authorization", strings.ReplaceAll(req.Header.Get("Authorization"), ", ", ","))
+
+	if err := NewSigV4Verifier(creds).Verify(req); err != nil {
+		t.Fatalf("verify SigV4 with compact Authorization fields: %v", err)
+	}
+}
+
 func TestVerifyInvalidAccessKey(t *testing.T) {
 	creds := NewCredentials("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
 	wrongCreds := NewCredentials("WRONGACCESSKEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")

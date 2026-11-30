@@ -84,17 +84,12 @@ func TestLifecyclePrefixFormsOnlyExpireMatchingKeys(t *testing.T) {
 	}
 }
 
-// TestLifecycleUnsupportedFiltersAreRejected covers filter elements Stiva
-// does not evaluate. Accepting them would mean ignoring the condition — which
-// widens the rule to more objects than the caller asked for — so they must be
-// refused outright.
-func TestLifecycleUnsupportedFiltersAreRejected(t *testing.T) {
+// Reject ambiguous or inapplicable filters before the sweep can use them.
+func TestLifecycleInvalidFiltersAreRejected(t *testing.T) {
 	cases := map[string]string{
-		"tag filter": `<LifecycleConfiguration><Rule><ID>r</ID><Filter><Tag><Key>k</Key><Value>v</Value></Tag></Filter>` +
+		"uncombined filters": `<LifecycleConfiguration><Rule><ID>r</ID><Filter><Prefix>logs/</Prefix><Tag><Key>k</Key><Value>v</Value></Tag></Filter>` +
 			`<Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>`,
-		"and with tag": `<LifecycleConfiguration><Rule><ID>r</ID><Filter><And><Prefix>logs/</Prefix><Tag><Key>k</Key><Value>v</Value></Tag></And></Filter>` +
-			`<Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>`,
-		"object size filter": `<LifecycleConfiguration><Rule><ID>r</ID><Filter><ObjectSizeGreaterThan>1024</ObjectSizeGreaterThan></Filter>` +
+		"multiple size filters": `<LifecycleConfiguration><Rule><ID>r</ID><Filter><ObjectSizeGreaterThan>1024</ObjectSizeGreaterThan><ObjectSizeLessThan>2048</ObjectSizeLessThan></Filter>` +
 			`<Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>`,
 	}
 
@@ -108,8 +103,8 @@ func TestLifecycleUnsupportedFiltersAreRejected(t *testing.T) {
 			}
 			err := engine.PutBucketLifecycle(bucket, &lc)
 			var s3Err *S3Error
-			if !errors.As(err, &s3Err) || s3Err.Code != "NotImplemented" {
-				t.Fatalf("PutBucketLifecycle error = %v, want NotImplemented", err)
+			if !errors.As(err, &s3Err) || s3Err.Code != "MalformedXML" {
+				t.Fatalf("PutBucketLifecycle error = %v, want MalformedXML", err)
 			}
 
 			if _, err := engine.GetBucketLifecycle(bucket); err == nil {
@@ -199,5 +194,114 @@ func TestCleanupSweepsStopWhenCancelled(t *testing.T) {
 	}
 	if len(uploads) != 1 {
 		t.Error("a cancelled sweep still aborted multipart uploads")
+	}
+}
+
+func TestLifecycleTagAndSizeConjunction(t *testing.T) {
+	engine, bucket := newLifecycleTestEngine(t)
+	ctx := t.Context()
+	minSize, maxSize := int64(2), int64(5)
+	tag := ObjectTag{Key: "state", Value: "expired"}
+	tier := ObjectTag{Key: "tier", Value: "cold"}
+	rule := LifecycleRule{
+		Status: "Enabled",
+		Filter: LifecycleFilter{And: &LifecycleAndOperator{
+			Prefix: "logs/", Tags: []LifecycleTag{tag, tier},
+			ObjectSizeGreaterThan: &minSize, ObjectSizeLessThan: &maxSize,
+		}},
+		Expiration: &LifecycleExpiration{Days: 1},
+	}
+	cases := []struct {
+		key, data string
+		tags      []ObjectTag
+		expires   bool
+	}{
+		{"logs/match", "xyz", []ObjectTag{tag, tier}, true},
+		{"outside/match", "xyz", []ObjectTag{tag, tier}, false},
+		{"logs/missing-tag", "xyz", []ObjectTag{tag}, false},
+		{"logs/wrong-tag", "xyz", []ObjectTag{tag, {Key: "tier", Value: "hot"}}, false},
+		{"logs/min-bound", "xx", []ObjectTag{tag, tier}, false},
+		{"logs/max-bound", "xxxxx", []ObjectTag{tag, tier}, false},
+	}
+	for _, tc := range cases {
+		info, err := engine.PutObject(ctx, bucket, tc.key, strings.NewReader(tc.data), int64(len(tc.data)), "text/plain")
+		if err != nil {
+			t.Fatal(err)
+		}
+		info.LastModified = time.Now().UTC().Add(-48 * time.Hour)
+		info.Tags = tc.tags
+		if err := engine.Metadata().PutObjectMetaRaw(info); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := engine.PutBucketLifecycle(bucket, &LifecycleConfiguration{Rules: []LifecycleRule{rule}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.CleanExpiredObjects(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		exists := objectExists(t, engine, bucket, tc.key)
+		if exists == tc.expires {
+			t.Errorf("object %s exists = %t, want %t", tc.key, exists, !tc.expires)
+		}
+	}
+}
+
+func TestLifecycleRechecksTagAfterScan(t *testing.T) {
+	engine, bucket := newLifecycleTestEngine(t)
+	ctx := t.Context()
+	if err := engine.SetBucketVersioning(bucket, "Enabled"); err != nil {
+		t.Fatal(err)
+	}
+	tag := ObjectTag{Key: "state", Value: "expired"}
+	rule := LifecycleRule{
+		Status: "Enabled", Filter: LifecycleFilter{Tag: &tag},
+		Expiration:                  &LifecycleExpiration{Days: 1},
+		NoncurrentVersionExpiration: &NoncurrentVersionExpiration{NoncurrentDays: 1},
+	}
+	const key = "versioned"
+	versions := make([]*ObjectInfo, 0, 2)
+	for _, value := range []string{"old", "new"} {
+		info, err := engine.PutObject(ctx, bucket, key, strings.NewReader(value), 3, "text/plain")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.SetObjectTags(bucket, key, info.VersionID, []ObjectTag{tag}); err != nil {
+			t.Fatal(err)
+		}
+		versions = append(versions, info)
+	}
+	old, current := versions[0], versions[1]
+	future := time.Now().Add(48 * time.Hour)
+
+	// Simulate tag changes after the sweep selected both candidates.
+	for _, info := range versions {
+		if _, err := engine.SetObjectTags(bucket, key, info.VersionID, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := engine.expireCurrentVersion(bucket, key, current.VersionID, current.LastModified, rule); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.expireNoncurrentVersion(bucket, key, old.VersionID, future, 24*time.Hour, rule); err != nil {
+		t.Fatal(err)
+	}
+	for _, info := range versions {
+		if _, err := engine.HeadObject(ctx, bucket, key, info.VersionID); err != nil {
+			t.Fatalf("version %s expired after its tag was removed: %v", info.VersionID, err)
+		}
+	}
+	if latest, err := engine.HeadObject(ctx, bucket, key, ""); err != nil || latest.VersionID != current.VersionID {
+		t.Fatalf("current selection changed: %+v, %v", latest, err)
+	}
+	if _, err := engine.SetObjectTags(bucket, key, old.VersionID, []ObjectTag{tag}); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.expireNoncurrentVersion(bucket, key, old.VersionID, future, 24*time.Hour, rule); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.HeadObject(ctx, bucket, key, old.VersionID); err == nil {
+		t.Fatal("tagged noncurrent version did not expire")
 	}
 }

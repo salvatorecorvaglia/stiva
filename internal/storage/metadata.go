@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,9 @@ type bucketDBEntry struct {
 
 // MetadataStore manages bucket and object metadata using per-bucket bbolt databases.
 type MetadataStore struct {
+	webhookOutboxLimit int
+	webhookDestination [sha256.Size]byte
+
 	replication bool
 
 	globalDB      *bolt.DB
@@ -649,6 +653,14 @@ func (m *MetadataStore) IsBucketEmpty(bucket string) (bool, error) {
 				return nil
 			}
 		}
+		for _, key := range [][]byte{webhookPendingBucket, webhookFailedBucket} {
+			if box := tx.Bucket(key); box != nil {
+				if event, _ := box.Cursor().First(); event != nil {
+					isEmpty = false
+					return nil
+				}
+			}
+		}
 		if objB := tx.Bucket(objectsBucket); objB != nil {
 			if k, _ := objB.Cursor().First(); k != nil {
 				isEmpty = false
@@ -947,8 +959,7 @@ func (m *MetadataStore) DeleteAllObjectMetas(bucket string) error {
 		return err
 	}
 	defer releasedb()
-	return db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(objectsBucket)
+	return updateQuotaObjects(db, func(tx *bolt.Tx, b *quotaRecords) error {
 		c := b.Cursor()
 		var keysToDelete [][]byte
 		prefix := []byte(bucket + "\x00")
@@ -980,12 +991,17 @@ func multipartKey(bucket, key, uploadID string) []byte {
 // UploadPart and CompleteMultipartUpload calls can verify the caller supplied
 // the same key. Callers must now present the key on CompleteMultipartUpload.
 type MultipartMeta struct {
+	Resumable    bool              `json:"resumable,omitempty"`
+	UserMetadata map[string]string `json:"userMetadata,omitempty"`
+
 	UploadID             string     `json:"uploadId"`
 	Bucket               string     `json:"bucket"`
 	Key                  string     `json:"key"`
 	ContentType          string     `json:"contentType"`
 	Created              time.Time  `json:"created"`
 	Parts                []PartInfo `json:"parts"`
+	ChecksumHeader       string     `json:"checksumHeader,omitempty"`
+	ChecksumType         string     `json:"checksumType,omitempty"`
 	SSECustomerAlgorithm string     `json:"sseCustomerAlgorithm,omitempty"`
 	SSECustomerKeyMD5    string     `json:"sseCustomerKeyMD5,omitempty"`
 }
@@ -1121,8 +1137,7 @@ func (m *MetadataStore) PutObjectMetaRaw(info *ObjectInfo) error {
 		return err
 	}
 	defer releasedb()
-	return db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(objectsBucket)
+	return updateQuotaObjects(db, func(tx *bolt.Tx, b *quotaRecords) error {
 		data, err := json.Marshal(info)
 		if err != nil {
 			return err

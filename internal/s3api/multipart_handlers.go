@@ -34,6 +34,15 @@ func (rt *Router) handleCreateMultipartUpload(w http.ResponseWriter, r *http.Req
 		ctx = context.WithValue(ctx, storage.SSECContextKey, params)
 	}
 
+	metadata, err := readUserMetadata(r.Header)
+	if handleStorageError(w, err, resource) {
+		return
+	}
+	if len(metadata) != 0 {
+		ctx = storage.WithUserMetadata(ctx, metadata)
+	}
+	options := initiateMultipartChecksum(r)
+	ctx = storage.WithMultipartChecksum(ctx, options)
 	info, err := rt.engine.CreateMultipartUpload(ctx, bucket, key, contentType)
 	if handleStorageError(w, err, resource) {
 		return
@@ -41,6 +50,11 @@ func (rt *Router) handleCreateMultipartUpload(w http.ResponseWriter, r *http.Req
 
 	if params != nil {
 		setSSECResponseHeaders(w, params.Algorithm, params.KeyMD5)
+	}
+
+	if options.Header != "" {
+		w.Header().Set("x-amz-checksum-algorithm", r.Header.Get("X-Amz-Checksum-Algorithm"))
+		w.Header().Set("x-amz-checksum-type", options.Type)
 	}
 
 	result := InitiateMultipartUploadResult{
@@ -92,6 +106,9 @@ func (rt *Router) handleUploadPart(w http.ResponseWriter, r *http.Request, bucke
 		setSSECResponseHeaders(w, params.Algorithm, params.KeyMD5)
 	}
 
+	if partInfo.Checksum != nil {
+		w.Header().Set(partInfo.Checksum.Header, partInfo.Checksum.Value)
+	}
 	w.Header().Set("ETag", fmt.Sprintf(`"%s"`, partInfo.ETag))
 	w.WriteHeader(http.StatusOK)
 }
@@ -141,6 +158,9 @@ func (rt *Router) handleUploadPartCopy(w http.ResponseWriter, r *http.Request, b
 		return
 	}
 	defer reader.Close()
+	if handleStorageError(w, copySourceConditions(r).Check(info), resource) {
+		return
+	}
 
 	var body io.Reader = reader
 	size := info.Size
@@ -174,8 +194,9 @@ func (rt *Router) handleUploadPartCopy(w http.ResponseWriter, r *http.Request, b
 	}
 
 	result := CopyPartResult{
-		LastModified: time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
-		ETag:         fmt.Sprintf(`"%s"`, partInfo.ETag),
+		LastModified:         time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		ETag:                 fmt.Sprintf(`"%s"`, partInfo.ETag),
+		multipartChecksumXML: checksumXML(partInfo.Checksum),
 	}
 
 	writeXML(w, http.StatusOK, result)
@@ -214,22 +235,34 @@ func (rt *Router) handleCompleteMultipartUpload(w http.ResponseWriter, r *http.R
 		parts = append(parts, storage.CompletePart{
 			PartNumber: p.PartNumber,
 			ETag:       etag,
+			Checksums:  p.multipartChecksumXML.values(),
 		})
 	}
 
+	options, err := completeMultipartChecksum(r)
+	if handleStorageError(w, err, resource) {
+		return
+	}
+	ctx = storage.WithMultipartChecksum(ctx, options)
+	ctx = storage.WithWriteConditions(ctx, writeConditions(r))
 	info, err := rt.engine.CompleteMultipartUpload(ctx, bucket, key, uploadID, parts)
 	if handleStorageError(w, err, resource) {
 		return
 	}
 
 	result := CompleteMultipartUploadResult{
-		Xmlns:    s3XmlNamespace,
-		Location: fmt.Sprintf("/%s/%s", bucket, key),
-		Bucket:   bucket,
-		Key:      key,
-		ETag:     fmt.Sprintf(`"%s"`, info.ETag),
+		Xmlns:                s3XmlNamespace,
+		Location:             fmt.Sprintf("/%s/%s", bucket, key),
+		Bucket:               bucket,
+		Key:                  key,
+		ETag:                 fmt.Sprintf(`"%s"`, info.ETag),
+		multipartChecksumXML: checksumXML(info.Checksum),
 	}
 
+	if info.Checksum != nil {
+		result.ChecksumType = info.Checksum.Type
+		writeChecksumHeaders(w, info)
+	}
 	if info.VersionID != "" {
 		w.Header().Set("x-amz-version-id", info.VersionID)
 	}

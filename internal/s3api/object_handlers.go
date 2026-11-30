@@ -161,11 +161,21 @@ func (rt *Router) handlePutObject(w http.ResponseWriter, r *http.Request, bucket
 		return
 	}
 
+	metadata, err := readUserMetadata(r.Header)
+	if handleStorageError(w, err, resource) {
+		return
+	}
+	if len(metadata) != 0 {
+		ctx = storage.WithUserMetadata(ctx, metadata)
+	}
+	ctx = storage.WithWriteConditions(ctx, writeConditions(r))
+	ctx = storage.WithChecksumAlgorithm(ctx, requestedChecksumHeader(r))
 	info, err := rt.engine.PutObject(ctx, bucket, key, body, size, contentType)
 	if handleStorageError(w, err, resource) {
 		return
 	}
 
+	writeChecksumHeaders(w, info)
 	w.Header().Set("ETag", fmt.Sprintf(`"%s"`, info.ETag))
 	if info.VersionID != "" {
 		w.Header().Set(amzVersionIDHeader, info.VersionID)
@@ -221,6 +231,8 @@ func (rt *Router) handleGetObject(w http.ResponseWriter, r *http.Request, bucket
 	if !preconditionsHold(w, r, info, resource) {
 		return
 	}
+	writeUserMetadata(w, info)
+	writeRequestedChecksum(w, r, info)
 
 	// If the reader supports seeking, use http.ServeContent which handles
 	// Range requests, conditional headers, and status codes automatically.
@@ -405,6 +417,8 @@ func (rt *Router) handleHeadObject(w http.ResponseWriter, r *http.Request, bucke
 	if !preconditionsHold(w, r, info, resource) {
 		return
 	}
+	writeUserMetadata(w, info)
+	writeRequestedChecksum(w, r, info)
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -451,6 +465,7 @@ func (rt *Router) handleCopyObject(w http.ResponseWriter, r *http.Request, bucke
 		return
 	}
 	src.SSEC = srcParams
+	src.Conditions = copySourceConditions(r)
 
 	dstParams, err := extractSSECParams(r)
 	if err != nil {
@@ -462,6 +477,19 @@ func (rt *Router) handleCopyObject(w http.ResponseWriter, r *http.Request, bucke
 		ctx = context.WithValue(ctx, storage.SSECContextKey, dstParams)
 	}
 
+	ctx = storage.WithWriteConditions(ctx, writeConditions(r))
+	switch r.Header.Get("X-Amz-Metadata-Directive") {
+	case "", "COPY":
+	case "REPLACE":
+		metadata, err := readUserMetadata(r.Header)
+		if handleStorageError(w, err, resource) {
+			return
+		}
+		ctx = storage.WithCopyMetadataReplacement(ctx, metadata, r.Header.Get(contentTypeHeader))
+	default:
+		writeS3Error(w, "InvalidArgument", "The metadata directive must be COPY or REPLACE.", resource)
+		return
+	}
 	info, err := rt.engine.CopyObject(ctx, src, bucket, key)
 	if handleStorageError(w, err, resource) {
 		return
@@ -522,4 +550,12 @@ func extractCopySourceSSECParams(r *http.Request) (*storage.SSECParams, error) {
 	keyB64 := r.Header.Get("x-amz-copy-source-server-side-encryption-customer-key")
 	keyMD5 := r.Header.Get("x-amz-copy-source-server-side-encryption-customer-key-MD5")
 	return buildSSECParams(algo, keyB64, keyMD5)
+}
+
+func writeConditions(r *http.Request) storage.WriteConditions {
+	return storage.WriteConditions{IfMatch: r.Header.Get("If-Match"), IfNoneMatch: r.Header.Get("If-None-Match")}
+}
+
+func copySourceConditions(r *http.Request) storage.WriteConditions {
+	return storage.WriteConditions{IfMatch: r.Header.Get("x-amz-copy-source-if-match"), IfNoneMatch: r.Header.Get("x-amz-copy-source-if-none-match")}
 }

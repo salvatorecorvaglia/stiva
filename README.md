@@ -167,6 +167,136 @@ Stiva is configured exclusively via environment variables. You can find a baseli
 
 ---
 
+## Replication monitoring
+
+The replication metrics distinguish remote failures from SSE-C revisions that Stiva cannot mirror without the customer key. An excluded revision leaves the remote object unchanged. Treat the mirror as potentially stale for that key. Failed remote requests stay in the journal for retry. The oldest pending timestamp is retained across updates to the same queued key and process restarts. For journal entries from older releases without a timestamp, Stiva reports the time of first observation after upgrade.
+
+Backfill checkpoints are stored per bucket and tied to the mirror endpoint and target bucket. A restart resumes after the last committed page. Changing the endpoint or target bucket starts a fresh scan, while rotating credentials or changing the signing region keeps the checkpoint. Set a new stable `STIVA_SYNC_BACKFILL_GENERATION` value and restart to deliberately rescan the same mirror after a repair. Use a dedicated target bucket when switching destinations. A fresh scan mirrors current objects and pending deletions. It does not compare against arbitrary objects already at the destination. A mutation while replication is disabled invalidates the affected checkpoint, so reenabling scans current data again. Deletions that were never journaled still require independent reconciliation at the mirror.
+
+Use `stiva_sync_remote_failures_total`, `stiva_sync_sse_c_skipped_total`, `stiva_sync_oldest_pending_timestamp_seconds` and `stiva_sync_last_success_timestamp_seconds` to distinguish a destination failure from a growing backlog. The last success timestamp resets on restart. [Prometheus alert rules](deployment/alerts.yml)
+
+---
+
+## Durable webhooks
+
+Set `STIVA_WEBHOOK_DURABLE=true` with `STIVA_WEBHOOK_URL` to store each webhook event in the same transaction as its object mutation. The default dispatcher remains best effort. Durable events include an `id` in the JSON payload. Retries and administrative replay preserve this ID. Receivers should use it for deduplication because delivery is at least once and order can vary. Existing HMAC signing via `STIVA_WEBHOOK_SECRET` covers the full payload.
+
+The per-bucket limit `STIVA_WEBHOOK_OUTBOX_LIMIT` defaults to 5000 events and includes pending and failed deliveries. A full outbox rejects new event-producing operations with HTTP 503 and S3 error code `WebhookOutboxFull`. A bucket with outstanding webhook events stays available for delivery and replay. Retry uses exponential backoff. Exhausted events move to the failed queue and are counted by `stiva_webhook_outbox_deliveries_total`.
+
+Use the authenticated console API `GET /api/buckets/{bucket}/webhooks/failed?limit=100` to list failed events and pass `nextAfter` as `after` to page. POST `{"id":"EVENT_UUID"}` to `/api/buckets/{bucket}/webhooks/replay` to put an event back in the queue. Pending events for a previous URL move to the failed queue without using the new destination. Add `"retarget":true` to the replay request only when the current receiver should receive that event.
+
+### Example receiver
+
+Start the example with the same `STIVA_WEBHOOK_SECRET` as the sender.
+
+```sh
+STIVA_WEBHOOK_RECEIVER_DB=./webhook-inbox.db go run ./examples/webhook-receiver
+```
+
+For Stiva running on the same host, set `STIVA_WEBHOOK_URL=http://127.0.0.1:9080/webhooks/stiva`. Use a reachable HTTPS endpoint for deployments across hosts. The receiver listens on loopback by default. Set `STIVA_WEBHOOK_RECEIVER_ADDR` to use a different listener.
+
+The example verifies HMAC over the original bytes and records each signed event in a bbolt inbox before acknowledging it. It also acknowledges identical retries and rejects a reused ID with a different payload. Keep the inbox file on persistent storage. The example retains receipts indefinitely and does not trigger external actions.
+
+---
+
+## Capacity monitoring
+
+Set `STIVA_LOGICAL_WARNING_BYTES` and `STIVA_MULTIPART_WARNING_BYTES` to enable instance-wide warnings. A value of zero disables the corresponding warning. Thresholds are advisory and evaluated against the one-minute usage snapshot. Logical data counts the current and historical object versions. Multipart data counts recorded parts of in-progress uploads, before encryption overhead, and excludes uncommitted temporary file writes. Physical disk availability remains a separate measure.
+
+Prometheus scrapes aggregate capacity metrics from the authenticated `/metrics` endpoint. Import the [Grafana capacity dashboard](deployment/grafana-capacity.json) and select the Prometheus data source. The [alert rules](deployment/alerts.yml) include capacity thresholds and stale snapshots.
+
+### Bucket quotas
+
+The authenticated console API exposes `GET /api/buckets/{bucket}/quota` and `PUT /api/buckets/{bucket}/quota`. Send `{"limitBytes":1073741824}` to set a 1 GiB limit or `{"limitBytes":0}` to disable it. The response reports the configured limit and the bytes accounted for by the active quota. Unconfigured buckets start without a quota.
+
+Quotas count logical bytes across current and historical versions. A write that increases usage beyond the limit fails with HTTP 403 and S3 error code `QuotaExceeded`. Reads, deletes and changes that do not increase usage remain available when a bucket is over its limit. A rejected multipart completion keeps its uploaded parts available for retry or abort. Recorded multipart bytes and physical disk capacity are monitored separately. Stiva rebuilds counters for configured buckets at startup.
+
+Set `STIVA_MULTIPART_STAGING_LIMIT_BYTES` to cap the combined byte length of pending multipart parts and temporary assembly files across the instance. The default value of zero disables enforcement. The limit reserves bytes before writing and includes both the previous and replacement file while a part is overwritten. Allow room for the parts and the assembly output to coexist during completion. Requests that would exceed the limit receive HTTP 503 with S3 error code `MultipartStagingLimitExceeded`. Aborting an upload frees its staging capacity. The staging byte and limit gauges are available at `/metrics`. Physical disk usage can also include filesystem overhead and unrelated files.
+
+---
+
+## Console recovery
+
+In a bucket with versioning enabled, select **Restore as New Version** for a historical object. Stiva makes the restored content current and preserves the source version, its user metadata and tags. For SSE-C objects, enter the original customer key in base64.
+
+To continue an interrupted console multipart upload, select the same file and destination in the same browser profile. The console checks the SHA-256 digest of each reusable part before sending the remaining parts. Resume requires browser storage and a secure context with Web Crypto, such as HTTPS or localhost, and is available for transfers with parts up to 64 MiB. Pending uploads remain subject to multipart expiration and lifecycle rules.
+
+## Offsite backup and restore
+
+The production backup script creates a native copy on a separate filesystem, restarts Stiva and verifies the copy. Set `STIVA_RESTIC_TAG` to also export verified copies to an independent restic repository. Initialize the repository separately and provide its path and credentials to the host-side backup job. Use absolute paths for repository and password files and for local repository locations. Retain the restic password and the Stiva deployment secrets separately from the data volume.
+
+Use a separate repository or a unique tag per deployment. Configure restic retention for that deployment independently. The export does not prune snapshots.
+
+```sh
+restic snapshots --tag "$STIVA_RESTIC_TAG"
+STIVA_RESTORE_ROOT=/srv/stiva-restore bash scripts/restore-offsite.sh SNAPSHOT_ID
+```
+
+The restore drill requires the Stiva image digest used for the backup, recorded by the operator, and the same restic repository configuration. It restores the specified snapshot into a new directory under the existing `STIVA_RESTORE_ROOT` and verifies the native manifest and database. To test service recovery, mount the printed directory on an isolated Stiva instance with replication and webhooks disabled. Check a current object, a historical version, a delete marker and an SSE-C object using its separately retained key. Record the elapsed time to a usable service.
+
+The node exporter textfile collector receives separate timestamps for local creation, local verification, offsite export and verified data restore, plus the duration of the last successful data restore. A failed export or restore leaves its previous success metrics intact.
+
+For CSI volumes, use the [Kubernetes snapshot and restore drill](k8s/snapshots/README.md) to qualify recovery on a separate PVC.
+
+To exercise the production Compose backup and a restic restore on disposable data, run [the Compose smoke script](scripts/backup-compose-smoke.sh) with `STIVA_TEST_IMAGE` set to a locally available Stiva image. The test requires Docker Compose, restic, AWS CLI and local port 9001.
+
+---
+
+## S3 service keys
+
+Use a dedicated service key to give an application access to one bucket and, optionally, a literal key prefix. Service keys authenticate to the S3 API. The administrator key continues to authenticate to the web console.
+
+Generate an independent `STIVA_SERVICE_KEY_SECRET` with `openssl rand -hex 32` and supply it to both the server and the administrative command. Keep it alongside your deployment secrets and back it up independently of the data volume. Stiva encrypts the service key registry in the data directory with this secret.
+
+Stop Stiva before managing keys. Run the command as the owner of the existing data directory. The server loads the registry on startup.
+
+```sh
+stiva service-key create --data-dir /data --bucket backups --prefix 'app/' \
+  --actions ListBucket,GetObject,PutObject
+```
+
+The command prints the generated access and secret key once. Store this output in the application's secret manager. For a key with prefix `app/`, list operations must explicitly request `app/` or a narrower prefix. Copy operations require read permission on the source and write permission on the destination.
+
+Supported action names are `GetObject`, `GetObjectVersion`, `PutObject`, `DeleteObject`, `DeleteObjectVersion`, `ListBucket`, `ListBucketVersions`, `ListBucketMultipartUploads`, `AbortMultipartUpload`, `ListMultipartUploadParts` and `GetBucketLocation`. `PutObject` covers creation, part upload and completion of multipart uploads. Batch delete checks each requested object or version. Object tagging has separate `GetObjectTagging`, `PutObjectTagging`, `DeleteObjectTagging`, `GetObjectVersionTagging`, `PutObjectVersionTagging` and `DeleteObjectVersionTagging` actions.
+
+To rotate a service key, issue a replacement, restart Stiva and update the application. Once the replacement is in use, stop Stiva, revoke the old key and restart.
+
+```sh
+stiva service-key revoke --data-dir /data --access-key "$OLD_ACCESS_KEY"
+```
+
+---
+
+## S3 compatibility checks
+
+| Capability | Supported behavior | Regression coverage |
+| --- | --- | --- |
+| Core operations | Create and list buckets, put, copy, get, head and delete objects | Go router tests and AWS CLI smoke for core transfers, ranges and listing |
+| Conditional writes | Destination ETag conditions for `PutObject`, `CopyObject` and `CompleteMultipartUpload`, plus source ETag conditions for copy and part copy | Go regression tests and AWS CLI create-only conflict smoke |
+| Multipart | Scheduled cleanup, part copy, completion and abort | Go storage and router tests, AWS CLI upload and completion smoke |
+| Versioning | Enable or suspend versioning, version listing, version reads and deletions | Go storage and router tests |
+| Lifecycle | Prefix, tag and object-size filters (including `And`), expiration in days, noncurrent expiration and prefix-scoped multipart abort | Go lifecycle and API regression tests |
+| Presigned URLs | SigV4 query authentication and console-generated download URLs | Go signature tests and AWS CLI presigned download smoke |
+| Object tagging | Read, replace or clear the tag set of the current object or an explicit version | Go router regression tests |
+| User metadata | Version-specific `x-amz-meta-*` on PUT and multipart initiation, GET and HEAD, and copy with `COPY` or `REPLACE` | Go router regression tests |
+| Checksums | Verification of supported upload checksums in headers and streaming trailers, persisted checksums for single PUT and multipart `FULL_OBJECT` or `COMPOSITE` uploads, and checksum-mode full reads | Go checksum, authentication and router tests |
+
+For single PUT uploads, Stiva stores the selected supported checksum or defaults to CRC64NVME. Multipart uploads can negotiate a `FULL_OBJECT` checksum with CRC64NVME, CRC32 or CRC32C. Stiva verifies a supplied whole-object checksum before publication. Multipart uploads can also negotiate `COMPOSITE` with CRC32, CRC32C, SHA1 or SHA256. Supply each selected part checksum when completing a composite upload. Stiva returns a composite checksum with the part count suffix. Request it with `--checksum-mode ENABLED` on a full object read or HEAD. Older versions without stored checksums remain readable.
+
+The [AWS CLI smoke suite](scripts/smoke-s3.sh) creates an isolated bucket on the endpoint supplied as `STIVA_TEST_ENDPOINT`. Use disposable credentials and an endpoint designated for testing.
+
+| Client verified | Tested workflow |
+| --- | --- |
+| AWS CLI v1.42.0 | Core transfers, presigned download, multipart, lifecycle and conditional creation |
+| AWS SDK for Go v2, S3 v1.95.0 | Versioning, conditional writes, metadata, multipart checksums, pagination and presigned download |
+| rclone v1.71.2 | Path-style copy, byte verification and download with scoped credentials |
+| restic v0.19.1 | S3 repository initialization, backup, full data check and restore with scoped credentials |
+| Terraform v1.13.5 | S3 backend state persistence and lockfile contention and release with scoped credentials |
+
+The [Go SDK suite](tests/s3-sdk) runs with `go test ./...` from that directory and the same endpoint and credentials. The [client smoke script](scripts/smoke-s3-clients.sh) needs one pre-created disposable bucket for each of rclone, restic and Terraform. Use the variables in the script to pass each bucket and optional scoped credentials. For the tested scope, grant `ListBucket`, `GetObject` and `PutObject` on the corresponding bucket. Add `GetBucketLocation` for rclone and restic, and `DeleteObject` for restic and Terraform. The rclone fixture sets `AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED` for uploads over HTTP.
+
+---
+
 ## Contributing 🤝
 
 Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.

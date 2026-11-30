@@ -20,6 +20,11 @@ trap cleanup EXIT
 printf 'stiva production smoke test\n' > "$work/source"
 aws_s3 s3api create-bucket --bucket "$bucket" >/dev/null
 aws_s3 s3api put-object --bucket "$bucket" --key 'folder/a b+?.txt' --body "$work/source" >/dev/null
+if aws_s3 s3api put-object --bucket "$bucket" --key 'folder/a b+?.txt' --body "$work/source" --if-none-match '*' >"$work/conditional.log" 2>&1; then
+ printf 'Conditional PUT unexpectedly overwrote an existing object\n' >&2
+ exit 1
+fi
+grep -F '(PreconditionFailed)' "$work/conditional.log"
 aws_s3 s3api get-object --bucket "$bucket" --key 'folder/a b+?.txt' "$work/download" >/dev/null
 cmp "$work/source" "$work/download"
 aws_s3 s3api get-object --bucket "$bucket" --key 'folder/a b+?.txt' --range bytes=0-4 "$work/range" >/dev/null
@@ -38,4 +43,11 @@ aws_s3 s3api complete-multipart-upload --bucket "$bucket" --key multipart --uplo
 aws_s3 s3api get-object --bucket "$bucket" --key multipart "$work/multipart" >/dev/null
 cmp "$work/part" "$work/multipart"
 aws_s3 s3api list-objects-v2 --bucket "$bucket" >/dev/null
+cat > "$work/lifecycle.json" <<'JSON'
+{"Rules":[{"ID":"smoke-rule","Status":"Disabled","Filter":{"Prefix":"folder/"},"Expiration":{"Days":1}}]}
+JSON
+aws_s3 s3api put-bucket-lifecycle-configuration --bucket "$bucket" --lifecycle-configuration "file://$work/lifecycle.json" >/dev/null
+rule=$(aws_s3 s3api get-bucket-lifecycle-configuration --bucket "$bucket" --query 'Rules[0].ID' --output text)
+[ "$rule" = smoke-rule ]
+aws_s3 s3api delete-bucket-lifecycle --bucket "$bucket"
 printf 'S3 smoke test passed\n'

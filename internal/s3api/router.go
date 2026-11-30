@@ -47,6 +47,7 @@ type RouterOptions struct {
 	MaxPayloadSize   *int64
 	Engine           storage.DataStore
 	Creds            *auth.Credentials
+	ServiceKeys      []auth.ServiceKey
 	Region           string
 	Domain           string
 	TrustProxy       bool
@@ -62,6 +63,7 @@ type RouterOptions struct {
 type Router struct {
 	engine           storage.DataStore
 	verifier         *auth.SigV4Verifier
+	serviceKeys      map[string]servicePrincipal
 	region           string
 	domain           string
 	trustProxy       bool
@@ -112,6 +114,16 @@ func NewRouter(opts RouterOptions) *Router {
 	}
 	if opts.MaxPayloadSize != nil {
 		rt.verifier.SetMaxPayloadSize(*opts.MaxPayloadSize)
+	}
+	rt.serviceKeys = make(map[string]servicePrincipal, len(opts.ServiceKeys))
+	for _, grant := range opts.ServiceKeys {
+		verifier := auth.NewSigV4Verifier(&grant.Credentials)
+		if opts.MaxPayloadSize != nil {
+			verifier.SetMaxPayloadSize(*opts.MaxPayloadSize)
+		}
+		if grant.AccessKey != opts.Creds.AccessKey {
+			rt.serviceKeys[grant.AccessKey] = servicePrincipal{grant, verifier}
+		}
 	}
 	rt.startLogWorkers()
 	return rt
@@ -394,6 +406,11 @@ func (rt *Router) serveHTTPInternal(w http.ResponseWriter, r *http.Request, buck
 
 	// Authenticate the request (bypass for OPTIONS or public bucket object reads)
 	bypassAuth := false
+	var principal servicePrincipal
+	var scoped bool
+	if len(rt.serviceKeys) != 0 {
+		principal, scoped = rt.serviceKeys[auth.RequestedAccessKey(r)]
+	}
 	if isAnonymousReadCandidate(r, bucket, key) {
 		if public, err := rt.engine.IsBucketPublic(bucket); err == nil && public {
 			bypassAuth = true
@@ -403,7 +420,11 @@ func (rt *Router) serveHTTPInternal(w http.ResponseWriter, r *http.Request, buck
 	if bypassAuth {
 		r = r.WithContext(context.WithValue(r.Context(), publicReadKey, true))
 	} else {
-		if err := rt.verifier.Verify(r); err != nil {
+		verifier := rt.verifier
+		if scoped {
+			verifier = principal.verifier
+		}
+		if err := verifier.Verify(r); err != nil {
 			slog.Warn("[S3] Auth failed", "method", r.Method, "path", r.URL.Path, "error", err)
 			var authErr *auth.AuthError
 			if errors.As(err, &authErr) {
@@ -412,6 +433,14 @@ func (rt *Router) serveHTTPInternal(w http.ResponseWriter, r *http.Request, buck
 				writeS3Error(w, "AccessDenied", "Access Denied", r.URL.Path)
 			}
 			return
+		}
+
+		if scoped {
+			if !principal.permits(r, bucket, key) {
+				writeS3Error(w, "AccessDenied", "Access Denied", r.URL.Path)
+				return
+			}
+			r = withServiceGrant(r, principal.grant)
 		}
 
 		// A large signed or aws-chunked body is verified as it is read, with
@@ -458,7 +487,7 @@ func (rt *Router) serveHTTPInternal(w http.ResponseWriter, r *http.Request, buck
 // or part (PutObject, UploadPart), as opposed to sending a configuration or
 // command document.
 func isObjectUpload(r *http.Request, key string) bool {
-	return key != "" && r.Method == http.MethodPut && r.Header.Get("x-amz-copy-source") == ""
+	return key != "" && r.Method == http.MethodPut && !r.URL.Query().Has("tagging") && r.Header.Get("x-amz-copy-source") == ""
 }
 
 // readVerifiedBody reads a verify-as-you-read body in full, so every
@@ -486,7 +515,8 @@ func isAnonymousReadCandidate(r *http.Request, bucket, key string) bool {
 		return false
 	}
 	q := r.URL.Query()
-	return !q.Has("versionId") && !q.Has("uploadId")
+	return r.Header.Get("Authorization") == "" && !q.Has("X-Amz-Algorithm") &&
+		!q.Has("versionId") && !q.Has("uploadId") && !q.Has("tagging")
 }
 
 func (rt *Router) resolveBucketAndKey(r *http.Request) (string, string) {
@@ -640,6 +670,28 @@ func (rt *Router) handleBucketOps(w http.ResponseWriter, r *http.Request, bucket
 func (rt *Router) handleObjectOps(w http.ResponseWriter, r *http.Request, bucket, key string) {
 	query := r.URL.Query()
 	resource := "/" + bucket + "/" + key
+
+	if query.Has("tagging") {
+		if rejectUnhandledSubresource(w, query, resource, "tagging") {
+			return
+		}
+		if r.Header.Get("x-amz-copy-source") != "" || writeConditions(r) != (storage.WriteConditions{}) {
+			writeS3Error(w, "InvalidRequest", "Object tagging does not accept copy or conditional request headers.", resource)
+			return
+		}
+		rt.handleObjectTagging(w, r, bucket, key)
+		return
+	}
+
+	if writeConditions(r) != (storage.WriteConditions{}) {
+		unsupported := r.Method == http.MethodDelete ||
+			(r.Method == http.MethodPut && query.Has("uploadId")) ||
+			(r.Method == http.MethodPost && query.Has("uploads"))
+		if unsupported {
+			writeS3Error(w, "NotImplemented", "Conditional requests are not supported for this operation.", resource)
+			return
+		}
+	}
 
 	switch r.Method {
 	case http.MethodGet:

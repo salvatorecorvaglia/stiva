@@ -42,11 +42,12 @@ test('dismissing a confirmation cancels it and removes earlier listeners', async
 
 test('multipart failure joins other workers before aborting server state', async () => {
     const source = fs.readFileSync(require.resolve('../static/transfers.js'), 'utf8');
-    const begin = source.indexOf('    async function uploadLargeFile(');
+    const begin = source.indexOf('        function loadResume(');
     const end = source.indexOf('        return { uploadSmallFile, uploadLargeFile };', begin);
     let active = 0;
     let aborted = false;
     const context = vm.createContext({
+        root: {},
         AbortController,
         partSizeFor: () => 5,
         PART_ATTEMPTS: 1,

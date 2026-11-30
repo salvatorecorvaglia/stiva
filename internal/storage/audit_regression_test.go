@@ -142,7 +142,7 @@ func TestExpirationRetainsReplacementAndPromotedVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.expireCurrentVersion("expiration-races", "plain", old.VersionID, old.LastModified); err != nil {
+	if err := engine.expireCurrentVersion("expiration-races", "plain", old.VersionID, old.LastModified, LifecycleRule{}); err != nil {
 		t.Fatal(err)
 	}
 	current, err := engine.HeadObject(ctx, "expiration-races", "plain", "")
@@ -163,7 +163,7 @@ func TestExpirationRetainsReplacementAndPromotedVersions(t *testing.T) {
 	if _, _, err := engine.DeleteObject("expiration-races", "versioned", second.VersionID); err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.expireNoncurrentVersion("expiration-races", "versioned", first.VersionID, time.Now().Add(48*time.Hour), 24*time.Hour); err != nil {
+	if err := engine.expireNoncurrentVersion("expiration-races", "versioned", first.VersionID, time.Now().Add(48*time.Hour), 24*time.Hour, LifecycleRule{}); err != nil {
 		t.Fatal(err)
 	}
 	current, err = engine.HeadObject(ctx, "expiration-races", "versioned", "")
