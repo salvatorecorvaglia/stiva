@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-01
+
 ### Added
 
 - Restore a historical object from the console as a new current version, preserving its tags and user metadata and supporting SSE-C with the original customer key.
@@ -22,12 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Resume replication backfills from destination-specific checkpoints and report remote failures, SSE-C exclusions, backlog age and the time of the last successful replication.
-- Update pnpm, Biome and the CI setup-go action.
+- Update pnpm, Biome, and the CI setup-go action. Use AWS SDK for Go v2 `1.41.5` and its S3 client `1.97.3` in the S3 compatibility tests. Update the Go JWT library to `5.4.0`.
 
 ### Fixed
 
 - Accept SigV4 Authorization fields separated by commas without spaces, as used by restic.
 - Recheck lifecycle tag and size conditions under the object lock before expiring a version.
+- Read per-part checksums from multipart completion requests and handle shutdown signals during webhook receiver startup.
 
 ### Security
 
