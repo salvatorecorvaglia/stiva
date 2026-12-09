@@ -640,13 +640,7 @@ func (fs *FilesystemEngine) CompleteMultipartUpload(ctx context.Context, bucket,
 	if err != nil {
 		return nil, err
 	}
-	versionID = ""
-	switch versionStatus {
-	case "Enabled":
-		versionID = uuid.New().String()
-	case "Suspended":
-		versionID = "null"
-	}
+	versionID = versionIDForWrite(versionStatus)
 
 	contentType := meta.ContentType
 	if contentType == "" {

@@ -591,3 +591,24 @@ func TestListObjectVersionsKeyMarkerBeforePrefix(t *testing.T) {
 		t.Fatalf("got %d versions, want the 2 under logs/", len(out.Versions))
 	}
 }
+
+func TestListMultipartUploadsPrefixAndDelimiterPagination(t *testing.T) {
+	engine := setupTestEngine(t)
+	const bucket = "multipart-delimited"
+	if err := engine.CreateBucket(bucket); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"before", "prefix/folder/a", "prefix/folder/b", "prefix/z"} {
+		if _, err := engine.CreateMultipartUpload(t.Context(), bucket, key, "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, truncated, err := engine.ListMultipartUploads(bucket, "prefix/", "before", "", 1, "/")
+	if err != nil || !truncated || len(first) != 1 || first[0].Key != "prefix/folder/" || first[0].UploadID != "" {
+		t.Fatalf("first page = %+v, truncated = %v, error = %v", first, truncated, err)
+	}
+	second, truncated, err := engine.ListMultipartUploads(bucket, "prefix/", first[0].Key, "", 1, "/")
+	if err != nil || truncated || len(second) != 1 || second[0].Key != "prefix/z" || second[0].UploadID == "" {
+		t.Fatalf("second page = %+v, truncated = %v, error = %v", second, truncated, err)
+	}
+}

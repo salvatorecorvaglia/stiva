@@ -46,6 +46,7 @@ const webhookWorkerCount = 10
 
 func (fs *FilesystemEngine) initWebhookDispatcher() {
 	fs.webhookQueue = make(chan webhookTask, webhookQueueSize)
+	fs.webhookRetries = make(chan struct{}, webhookWorkerCount)
 	ctx := fs.dispatchContext()
 	for i := 0; i < webhookWorkerCount; i++ {
 		fs.webhookWG.Add(1)
@@ -146,13 +147,7 @@ func (fs *FilesystemEngine) sendWebhookEvent(url string, payload WebhookPayload)
 		return
 	}
 
-	// Sleeping between attempts on the worker goroutine stalled the whole pool:
-	// one dead endpoint blocked a worker for the full backoff on every event,
-	// and the queue silently overflowed. Retries now run on their own timer,
-	// each tracked by fs.webhookWG so StopWebhookDispatcher's Wait() actually
-	// blocks until the retry chain finishes instead of reporting a clean
-	// shutdown while a scheduled retry (and its outbound HTTP call) is still
-	// pending.
+	// Reserve one slot for the entire retry chain, including backoff.
 	ctx := fs.dispatchContext()
 	var attempt func(n int)
 	attempt = func(n int) {
@@ -169,18 +164,34 @@ func (fs *FilesystemEngine) sendWebhookEvent(url string, payload WebhookPayload)
 				"event", payload.EventName, "retries", webhookMaxRetries)
 			return
 		}
-		backoff := webhookBaseBackoff << n
+		if !sleepCtx(ctx, webhookBaseBackoff<<n) {
+			fs.Metrics().IncWebhookDropped()
+			return
+		}
+		attempt(n + 1)
+	}
+	if fs.deliverWebhook(ctx, url, data) {
+		return
+	}
+	if atomic.LoadInt32(&fs.isWebhookShuttingDown) == 1 {
+		fs.Metrics().IncWebhookDropped()
+		return
+	}
+	select {
+	case fs.webhookRetries <- struct{}{}:
 		fs.webhookWG.Add(1)
 		go func() {
 			defer fs.webhookWG.Done()
-			if !sleepCtx(ctx, backoff) {
+			defer func() { <-fs.webhookRetries }()
+			if sleepCtx(ctx, webhookBaseBackoff) {
+				attempt(1)
+			} else {
 				fs.Metrics().IncWebhookDropped()
-				return
 			}
-			attempt(n + 1)
 		}()
+	default:
+		fs.Metrics().IncWebhookDropped()
 	}
-	attempt(0)
 }
 
 // deliverWebhook performs a single delivery attempt, reporting success.

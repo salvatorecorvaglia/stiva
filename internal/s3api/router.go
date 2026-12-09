@@ -333,13 +333,13 @@ func formatAccessLogLine(r *http.Request, bucket, key, remoteIP, requester, requ
 		escapeLogToken(requestID),
 		escapeLogToken(operation),
 		escapeLogToken(key),
-		escapeLogQuoted(r.Method+" "+r.URL.RequestURI()+" "+r.Proto),
+		escapeLogQuoted(r.Method+" "+r.URL.EscapedPath()+" "+r.Proto),
 		statusCode,
 		escapeLogToken(errCode),
 		bytesSent,
 		duration.Milliseconds(),
 		duration.Milliseconds(),
-		escapeLogQuoted(orDash(r.Referer())),
+		"-",
 		escapeLogQuoted(orDash(r.UserAgent())),
 	)
 }

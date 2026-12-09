@@ -154,12 +154,6 @@ func (m *MetadataStore) GetObjectMeta(bucket, key, versionID string) (*ObjectInf
 	return &info, nil
 }
 
-// DeleteObjectMeta removes object metadata. If versionID is specified, deletes only that version.
-// If latest is deleted, updates the latest pointer to the next newest version in history.
-func (m *MetadataStore) DeleteObjectMeta(bucket, key, versionID string) error {
-	return m.deleteObjectMeta(bucket, key, versionID, &ObjectInfo{Bucket: bucket, Key: key, VersionID: versionID})
-}
-
 func (m *MetadataStore) deleteObjectMeta(bucket, key, versionID string, removed *ObjectInfo) error {
 	unlock := m.acquireBucketLock(bucket, false)
 	defer unlock()

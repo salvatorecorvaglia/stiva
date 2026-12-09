@@ -205,14 +205,19 @@ func (rt *Router) handleListMultipartUploads(w http.ResponseWriter, r *http.Requ
 	keyMarker := query.Get("key-marker")
 	uploadIDMarker := query.Get("upload-id-marker")
 
-	uploads, truncated, err := rt.engine.ListMultipartUploads(bucket, prefix, keyMarker, uploadIDMarker, maxUploads)
+	uploads, truncated, err := rt.engine.ListMultipartUploads(bucket, prefix, keyMarker, uploadIDMarker, maxUploads, query.Get("delimiter"))
 	if handleStorageError(w, err, "/"+bucket) {
 		return
 	}
 
 	owner := Owner{ID: "stiva", DisplayName: "stiva"}
 	entries := make([]MultipartUpload, 0, len(uploads))
+	var prefixes []string
 	for _, u := range uploads {
+		if u.UploadID == "" {
+			prefixes = append(prefixes, u.Key)
+			continue
+		}
 		entries = append(entries, MultipartUpload{
 			Key:          u.Key,
 			UploadId:     u.UploadID,
@@ -233,11 +238,12 @@ func (rt *Router) handleListMultipartUploads(w http.ResponseWriter, r *http.Requ
 		MaxUploads:     maxUploads,
 		IsTruncated:    truncated,
 		Uploads:        entries,
+		CommonPrefixes: toCommonPrefixes(prefixes),
 	}
-	if truncated && len(entries) > 0 {
-		last := entries[len(entries)-1]
+	if truncated && len(uploads) > 0 {
+		last := uploads[len(uploads)-1]
 		result.NextKeyMarker = last.Key
-		result.NextUploadIdMarker = last.UploadId
+		result.NextUploadIdMarker = last.UploadID
 	}
 
 	writeXML(w, http.StatusOK, result)

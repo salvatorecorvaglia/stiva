@@ -13,9 +13,10 @@ type expiredUpload struct{ bucket, key, uploadID string }
 
 // Collect only a bounded batch, closing the metadata transaction before any
 // abort re-enters the store. Corruption and read errors must stop deletion.
-func (fs *FilesystemEngine) expiredMultipartUploads(ctx context.Context, bucket, prefix string, now time.Time, age time.Duration, limit int) ([]expiredUpload, error) {
+func (fs *FilesystemEngine) expiredMultipartUploads(ctx context.Context, bucket, prefix string, now time.Time, age time.Duration, limit int, after string) ([]expiredUpload, string, error) {
 	var uploads []expiredUpload
-	err := fs.metadata.IterateMultipartMetas(bucket, func(meta *MultipartMeta) error {
+	var last string
+	err := fs.metadata.iterateMultipartRecords(bucket, after, func(recordKey string, meta *MultipartMeta) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -23,14 +24,18 @@ func (fs *FilesystemEngine) expiredMultipartUploads(ctx context.Context, bucket,
 			return errExpiryBatchFull
 		}
 		if strings.HasPrefix(meta.Key, prefix) && now.Sub(meta.Created) > age {
+			last = recordKey
 			uploads = append(uploads, expiredUpload{bucket: bucket, key: meta.Key, uploadID: meta.UploadID})
 		}
 		return nil
 	})
 	if err != nil && !errors.Is(err, errExpiryBatchFull) {
-		return nil, fmt.Errorf("scan expired multipart uploads in %s: %w", bucket, err)
+		return nil, "", fmt.Errorf("scan expired multipart uploads in %s: %w", bucket, err)
 	}
-	return uploads, nil
+	if !errors.Is(err, errExpiryBatchFull) {
+		last = ""
+	}
+	return uploads, last, nil
 }
 
 func (fs *FilesystemEngine) abortExpiredUploads(ctx context.Context, uploads []expiredUpload) error {
@@ -66,7 +71,7 @@ func (fs *FilesystemEngine) CleanExpiredMultipartUploads(ctx context.Context, cu
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		batch, err := fs.expiredMultipartUploads(ctx, bucket.Name, "", now, cutoff, maxExpiryBatch-len(uploads))
+		batch, _, err := fs.expiredMultipartUploads(ctx, bucket.Name, "", now, cutoff, maxExpiryBatch-len(uploads), "")
 		if err != nil {
 			return err
 		}

@@ -770,6 +770,10 @@ body {
 }
 
 .file-name-text.folder-link {
+    border: 0;
+    background: transparent;
+    font: inherit;
+    text-align: left;
     cursor: pointer;
     color: var(--text-accent);
 }

@@ -305,3 +305,20 @@ func TestLifecycleRechecksTagAfterScan(t *testing.T) {
 		t.Fatal("tagged noncurrent version did not expire")
 	}
 }
+
+func TestLifecycleRejectsOverflowingRetention(t *testing.T) {
+	maxDays := int((1<<63 - 1) / int64(lifecycleDay))
+	cases := []LifecycleRule{
+		{Status: "Enabled", Expiration: &LifecycleExpiration{Days: maxDays + 1}},
+		{Status: "Enabled", NoncurrentVersionExpiration: &NoncurrentVersionExpiration{NoncurrentDays: maxDays + 1}},
+		{Status: "Enabled", AbortIncompleteMultipartUpload: &AbortIncompleteMultipartUpload{DaysAfterInitiation: maxDays + 1}},
+	}
+	for _, rule := range cases {
+		if err := rule.validate(); err == nil {
+			t.Errorf("accepted a rule above the maximum duration: %+v", rule)
+		}
+	}
+	if !validLifecycleDays(maxDays) || validLifecycleDays(0) {
+		t.Fatal("incorrect lifecycle interval boundary")
+	}
+}

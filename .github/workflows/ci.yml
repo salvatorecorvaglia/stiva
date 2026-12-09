@@ -66,7 +66,11 @@ jobs:
       - run: pnpm lint
       - run: pnpm test
       - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:browser
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - run: go build -o "$RUNNER_TEMP/stiva-browser" ./cmd/stiva
+      - run: STIVA_BROWSER_BINARY="$RUNNER_TEMP/stiva-browser" pnpm test:browser
       - run: python3 -m unittest discover -s scripts/tests -v
 
   vulncheck:

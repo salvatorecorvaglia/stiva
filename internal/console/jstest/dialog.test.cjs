@@ -95,3 +95,35 @@ test('multipart failure joins other workers before aborting server state', async
     assert.equal(aborted, true);
     assert.equal(active, 0);
 });
+
+test('share dialog ignores stale responses and clears links on close', async () => {
+    const { createShareDialog } = require('../static/dialogs.js');
+    const requests = [];
+    const expires = {
+        addEventListener(_name, listener) {
+            this.change = listener;
+        },
+    };
+    const copy = { addEventListener() {} };
+    const url = {};
+    const dialog = createShareDialog({
+        api: (_method, path) => new Promise((resolve) => requests.push({ path, resolve })),
+        openModal() {},
+        expires,
+        url,
+        copy,
+        showToast() {},
+    });
+    const first = dialog.open('alpha', 'file.txt');
+    expires.value = '900';
+    const second = expires.change();
+    assert.match(requests[1].path, /alpha.*expires=900/);
+    requests[1].resolve({ ok: true, json: async () => ({ url: 'new' }) });
+    await second;
+    requests[0].resolve({ ok: true, json: async () => ({ url: 'old' }) });
+    await first;
+    assert.equal(url.value, 'new');
+    dialog.reset();
+    assert.equal(url.value, '');
+    assert.equal(copy.disabled, true);
+});

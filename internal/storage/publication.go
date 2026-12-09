@@ -7,7 +7,20 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+
+	"github.com/google/uuid"
 )
+
+func versionIDForWrite(status string) string {
+	switch status {
+	case "Enabled":
+		return uuid.NewString()
+	case "Suspended":
+		return "null"
+	default:
+		return ""
+	}
+}
 
 // commitObject publishes a fully written temp file as the data of info, a
 // new version of info.Key, and records its metadata. Callers hold the key

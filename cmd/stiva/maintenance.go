@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/salvatorecorvaglia/stiva/internal/backup"
+	"github.com/salvatorecorvaglia/stiva/internal/storage"
 )
 
 func maintenance(args []string) error {
@@ -14,6 +15,10 @@ func maintenance(args []string) error {
 	data := flags.String("data-dir", os.Getenv("STIVA_DATA_DIR"), "stopped Stiva data directory")
 	source := flags.String("source", "", "backup directory")
 	output := flags.String("output", "", "new destination directory")
+	apply := false
+	if args[0] == "recover-orphans" {
+		flags.BoolVar(&apply, "apply", false, "remove the reported orphan files")
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -21,6 +26,11 @@ func maintenance(args []string) error {
 		return errors.New("unexpected positional arguments")
 	}
 	switch args[0] {
+	case "recover-orphans":
+		if *data == "" {
+			return errors.New("recover-orphans requires --data-dir")
+		}
+		return storage.RecoverOrphans(*data, apply, os.Stdout)
 	case "backup":
 		if *data == "" || *output == "" {
 			return errors.New("backup requires --data-dir and --output")

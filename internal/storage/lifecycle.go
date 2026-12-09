@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -75,16 +76,22 @@ func (r LifecycleRule) validate() error {
 		return &S3Error{Code: "InvalidRequest", Message: fmt.Sprintf("Rule %q: incomplete uploads can only be filtered by prefix.", r.ID)}
 	}
 
-	if r.Expiration != nil && r.Expiration.Days < 0 {
+	if r.Expiration != nil && !validLifecycleDays(r.Expiration.Days) {
 		return &S3Error{Code: "InvalidArgument", Message: fmt.Sprintf("Rule %q: Expiration Days must be a positive integer.", r.ID)}
 	}
-	if r.NoncurrentVersionExpiration != nil && r.NoncurrentVersionExpiration.NoncurrentDays < 0 {
+	if r.NoncurrentVersionExpiration != nil && !validLifecycleDays(r.NoncurrentVersionExpiration.NoncurrentDays) {
 		return &S3Error{Code: "InvalidArgument", Message: fmt.Sprintf("Rule %q: NoncurrentDays must be a positive integer.", r.ID)}
 	}
-	if r.AbortIncompleteMultipartUpload != nil && r.AbortIncompleteMultipartUpload.DaysAfterInitiation < 0 {
+	if r.AbortIncompleteMultipartUpload != nil && !validLifecycleDays(r.AbortIncompleteMultipartUpload.DaysAfterInitiation) {
 		return &S3Error{Code: "InvalidArgument", Message: fmt.Sprintf("Rule %q: DaysAfterInitiation must be a positive integer.", r.ID)}
 	}
 	return nil
+}
+
+const lifecycleDay = 24 * time.Hour
+
+func validLifecycleDays(days int) bool {
+	return days > 0 && int64(days) <= (1<<63-1)/int64(lifecycleDay)
 }
 
 const maxLifecycleFilterSize int64 = 50 * 1024 * 1024 * 1024 * 1024
@@ -119,6 +126,8 @@ func (r LifecycleRule) matchesObject(info *ObjectInfo) bool {
 }
 
 func (fs *FilesystemEngine) PutBucketLifecycle(bucket string, lc *LifecycleConfiguration) error {
+	unlock := fs.lockKey("lifecycle\x00" + bucket)
+	defer unlock()
 	if err := fs.validateBucketName(bucket); err != nil {
 		return err
 	}
@@ -146,6 +155,8 @@ func (fs *FilesystemEngine) GetBucketLifecycle(bucket string) (*LifecycleConfigu
 }
 
 func (fs *FilesystemEngine) DeleteBucketLifecycle(bucket string) error {
+	unlock := fs.lockKey("lifecycle\x00" + bucket)
+	defer unlock()
 	if err := fs.requireBucket(bucket); err != nil {
 		return err
 	}
@@ -164,6 +175,23 @@ func (fs *FilesystemEngine) GetBucketLogging(bucket string) (*BucketLoggingStatu
 		return nil, err
 	}
 	return fs.metadata.GetBucketLogging(bucket)
+}
+
+// Apply the action only if its rule is still present, serializing the check
+// and action with lifecycle configuration edits.
+func (fs *FilesystemEngine) applyLifecycleRule(bucket string, rule LifecycleRule, apply func() error) error {
+	unlock := fs.lockKey("lifecycle\x00" + bucket)
+	defer unlock()
+	config, err := fs.metadata.GetBucketLifecycle(bucket)
+	if err != nil || config == nil {
+		return err
+	}
+	for _, current := range config.Rules {
+		if reflect.DeepEqual(current, rule) {
+			return apply()
+		}
+	}
+	return nil
 }
 
 // maxExpiryBatch bounds how many expiring records are held in memory per sweep
@@ -210,95 +238,123 @@ func (fs *FilesystemEngine) CleanExpiredObjects(ctx context.Context) error {
 
 			// 1. Current Version Expiration
 			if rule.Expiration != nil && rule.Expiration.Days > 0 {
-				cutoff := time.Duration(rule.Expiration.Days) * 24 * time.Hour
-				var expiredList []struct {
-					key          string
-					versionID    string
-					lastModified time.Time
-				}
-				scanErr := fs.metadata.IterateObjectMetas(bInfo.Name, func(m *ObjectInfo) error {
-					if len(expiredList) >= maxExpiryBatch {
-						return errExpiryBatchFull
+				cutoff := time.Duration(rule.Expiration.Days) * lifecycleDay
+				var after string
+				for {
+					var expiredList []struct {
+						key          string
+						versionID    string
+						lastModified time.Time
 					}
-					if !rule.matchesObject(m) {
+					scanErr := fs.metadata.iterateObjectRecords(bInfo.Name, after, false, func(recordKey string, m *ObjectInfo) error {
+						if err := ctx.Err(); err != nil {
+							return err
+						}
+						if len(expiredList) >= maxExpiryBatch {
+							return errExpiryBatchFull
+						}
+						if !rule.matchesObject(m) {
+							return nil
+						}
+						// Check if expired
+						if now.Sub(m.LastModified) > cutoff {
+							after = recordKey
+							expiredList = append(expiredList, struct {
+								key          string
+								versionID    string
+								lastModified time.Time
+							}{key: m.Key, versionID: m.VersionID, lastModified: m.LastModified})
+						}
 						return nil
-					}
-					// Check if expired
-					if now.Sub(m.LastModified) > cutoff {
-						expiredList = append(expiredList, struct {
-							key          string
-							versionID    string
-							lastModified time.Time
-						}{key: m.Key, versionID: m.VersionID, lastModified: m.LastModified})
-					}
-					return nil
-				})
-				if scanErr != nil && !errors.Is(scanErr, errExpiryBatchFull) {
-					return scanErr
-				}
-
-				for _, exp := range expiredList {
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-					if err := fs.expireCurrentVersion(bInfo.Name, exp.key, exp.versionID, exp.lastModified, rule); err != nil {
-						return err
+					})
+					if scanErr != nil && !errors.Is(scanErr, errExpiryBatchFull) {
+						return scanErr
 					}
 
+					for _, exp := range expiredList {
+						if err := ctx.Err(); err != nil {
+							return err
+						}
+						if err := fs.applyLifecycleRule(bInfo.Name, rule, func() error {
+							return fs.expireCurrentVersion(bInfo.Name, exp.key, exp.versionID, exp.lastModified, rule)
+						}); err != nil {
+							return err
+						}
+
+					}
+					if !errors.Is(scanErr, errExpiryBatchFull) {
+						break
+					}
 				}
 			}
 
 			// 2. Noncurrent Version Expiration
 			if rule.NoncurrentVersionExpiration != nil && rule.NoncurrentVersionExpiration.NoncurrentDays > 0 {
-				cutoff := time.Duration(rule.NoncurrentVersionExpiration.NoncurrentDays) * 24 * time.Hour
-				var expiredNoncurrentList []struct {
-					key       string
-					versionID string
-				}
-				scanErr := fs.metadata.IterateObjectVersions(bInfo.Name, func(v *ObjectInfo) error {
-					if len(expiredNoncurrentList) >= maxExpiryBatch {
-						return errExpiryBatchFull
+				cutoff := time.Duration(rule.NoncurrentVersionExpiration.NoncurrentDays) * lifecycleDay
+				var after string
+				for {
+					var expiredNoncurrentList []struct {
+						key       string
+						versionID string
 					}
-					if v.IsLatest {
-						return nil // Only noncurrent versions
-					}
-					if !rule.matchesObject(v) {
+					scanErr := fs.metadata.iterateObjectRecords(bInfo.Name, after, true, func(recordKey string, v *ObjectInfo) error {
+						if err := ctx.Err(); err != nil {
+							return err
+						}
+						if len(expiredNoncurrentList) >= maxExpiryBatch {
+							return errExpiryBatchFull
+						}
+						if v.IsLatest {
+							return nil // Only noncurrent versions
+						}
+						if !rule.matchesObject(v) {
+							return nil
+						}
+						if v.NoncurrentSince.IsZero() || now.Sub(v.NoncurrentSince) > cutoff {
+							after = recordKey
+							expiredNoncurrentList = append(expiredNoncurrentList, struct {
+								key       string
+								versionID string
+							}{key: v.Key, versionID: v.VersionID})
+						}
 						return nil
-					}
-					if v.NoncurrentSince.IsZero() || now.Sub(v.NoncurrentSince) > cutoff {
-						expiredNoncurrentList = append(expiredNoncurrentList, struct {
-							key       string
-							versionID string
-						}{key: v.Key, versionID: v.VersionID})
-					}
-					return nil
-				})
-				if scanErr != nil && !errors.Is(scanErr, errExpiryBatchFull) {
-					return scanErr
-				}
-
-				for _, exp := range expiredNoncurrentList {
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-					if err := fs.expireNoncurrentVersion(bInfo.Name, exp.key, exp.versionID, now, cutoff, rule); err != nil {
-						return err
+					})
+					if scanErr != nil && !errors.Is(scanErr, errExpiryBatchFull) {
+						return scanErr
 					}
 
+					for _, exp := range expiredNoncurrentList {
+						if err := ctx.Err(); err != nil {
+							return err
+						}
+						if err := fs.applyLifecycleRule(bInfo.Name, rule, func() error { return fs.expireNoncurrentVersion(bInfo.Name, exp.key, exp.versionID, now, cutoff, rule) }); err != nil {
+							return err
+						}
+
+					}
+					if !errors.Is(scanErr, errExpiryBatchFull) {
+						break
+					}
 				}
 			}
 
 			// 3. Abort Incomplete Multipart Upload
 			if rule.AbortIncompleteMultipartUpload != nil && rule.AbortIncompleteMultipartUpload.DaysAfterInitiation > 0 {
-				cutoff := time.Duration(rule.AbortIncompleteMultipartUpload.DaysAfterInitiation) * 24 * time.Hour
-				uploads, err := fs.expiredMultipartUploads(ctx, bInfo.Name, prefix, now, cutoff, maxExpiryBatch)
-				if err != nil {
-					return err
+				cutoff := time.Duration(rule.AbortIncompleteMultipartUpload.DaysAfterInitiation) * lifecycleDay
+				var after string
+				for {
+					uploads, next, err := fs.expiredMultipartUploads(ctx, bInfo.Name, prefix, now, cutoff, maxExpiryBatch, after)
+					if err != nil {
+						return err
+					}
+					if err := fs.applyLifecycleRule(bInfo.Name, rule, func() error { return fs.abortExpiredUploads(ctx, uploads) }); err != nil {
+						return err
+					}
+					if next == "" {
+						break
+					}
+					after = next
 				}
-				if err := fs.abortExpiredUploads(ctx, uploads); err != nil {
-					return err
-				}
-
 			}
 		}
 	}

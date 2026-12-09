@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-09
+
+### Added
+
+- Add `stiva recover-orphans` to report unreferenced blob files and multipart upload directories while Stiva is stopped. Use `--apply` to remove the reported paths.
+- Run a live Chromium console test in CI that logs in, creates a bucket, uploads an object, and verifies the downloaded contents.
+
+### Changed
+
+- Limit concurrent best-effort webhook retries and allow durable delivery to progress across buckets in parallel.
+- Avoid write transactions and directory syncs when reopening an initialized bucket metadata database.
+- Publish both quick-start Docker Compose ports on loopback by default.
+
+### Fixed
+
+- Reject lifecycle retention periods that overflow, recheck rules before applying them, and resume expiration scans past full batches.
+- Prevent object reads from returning a spurious 404 during a concurrent overwrite.
+- Correct multipart upload listings when combining prefixes, delimiters, and continuation markers.
+- Keep stale share-link responses from replacing the current link and bind public-access changes to the bucket shown in the confirmation.
+- Make folder navigation keyboard-accessible, preserve focus during automatic listing refresh, and announce upload progress to assistive technology.
+
+### Security
+
+- Update Go to `1.26.11` in both modules and the container builder to address GO-2026-6859.
+- Keep presigned URL query strings and referrers out of Stiva bucket access logs. Redact query strings and request headers from Caddy access and error logs, including SSE-C customer keys.
+
 ## [1.3.2] - 2026-12-01
 
 ### Added

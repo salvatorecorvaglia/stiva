@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	version = "1.3.2"
+	version = "1.4.0"
 	commit  = "none"
 	date    = "unknown"
 )
@@ -39,7 +39,7 @@ func run() error {
 		switch os.Args[1] {
 		case "service-key":
 			return serviceKeyCommand(os.Args[2:])
-		case "backup", "restore", "verify-backup":
+		case "backup", "restore", "verify-backup", "recover-orphans":
 			return maintenance(os.Args[1:])
 		}
 	}

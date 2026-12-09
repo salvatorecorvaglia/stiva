@@ -317,25 +317,40 @@ func (m *MetadataStore) acquireBucketDB(bucket string) (*bolt.DB, func(), error)
 		return nil, nil, fmt.Errorf("failed to open metadata db for bucket %s: %w", bucket, err)
 	}
 
-	err = db.Update(func(tx *bolt.Tx) error {
-		if _, err := tx.CreateBucketIfNotExists(objectsBucket); err != nil {
-			return err
+	var initialized bool
+	err = db.View(func(tx *bolt.Tx) error {
+		objects := tx.Bucket(objectsBucket)
+		stats := tx.Bucket(statsBucket)
+		if objects != nil && stats != nil && tx.Bucket(multipartBucket) != nil {
+			first, _ := objects.Cursor().First()
+			initialized = stats.Get(objectCountKey) != nil || first != nil
 		}
-		if _, err := tx.CreateBucketIfNotExists(multipartBucket); err != nil {
-			return err
-		}
-		return initObjectCount(tx)
+		return nil
 	})
 	if err != nil {
-		db.Close()
-		return nil, nil, fmt.Errorf("failed to initialize metadata db for bucket %s: %w", bucket, err)
+		_ = db.Close()
+		return nil, nil, fmt.Errorf("inspect metadata db for bucket %s: %w", bucket, err)
 	}
-
-	if err := syncParents(filepath.Dir(dbPath), m.dataDir); err != nil {
-		if err := db.Close(); err != nil {
-			slog.Warn("[Storage] Failed to close redundant metadata handle", "error", err)
+	if !initialized {
+		if err := syncParents(filepath.Dir(dbPath), m.dataDir); err != nil {
+			if err := db.Close(); err != nil {
+				slog.Warn("[Storage] Failed to close redundant metadata handle", "error", err)
+			}
+			return nil, nil, err
 		}
-		return nil, nil, err
+		err = db.Update(func(tx *bolt.Tx) error {
+			if _, err := tx.CreateBucketIfNotExists(objectsBucket); err != nil {
+				return err
+			}
+			if _, err := tx.CreateBucketIfNotExists(multipartBucket); err != nil {
+				return err
+			}
+			return initObjectCount(tx)
+		})
+		if err != nil {
+			db.Close()
+			return nil, nil, fmt.Errorf("failed to initialize metadata db for bucket %s: %w", bucket, err)
+		}
 	}
 	m.mu.Lock()
 	// Another goroutine may have won the race while we were opening.
@@ -1067,6 +1082,10 @@ func (m *MetadataStore) DeleteMultipartMeta(bucket, key, uploadID string) error 
 // IterateMultipartMetas streams every in-progress multipart upload for a bucket
 // to the callback, in key order.
 func (m *MetadataStore) IterateMultipartMetas(bucket string, fn func(meta *MultipartMeta) error) error {
+	return m.iterateMultipartRecords(bucket, "", func(_ string, meta *MultipartMeta) error { return fn(meta) })
+}
+
+func (m *MetadataStore) iterateMultipartRecords(bucket, after string, fn func(string, *MultipartMeta) error) error {
 	unlock := m.acquireBucketLock(bucket, false)
 	defer unlock()
 	db, releasedb, err := m.acquireBucketDB(bucket)
@@ -1079,13 +1098,21 @@ func (m *MetadataStore) IterateMultipartMetas(bucket string, fn func(meta *Multi
 		if b == nil {
 			return nil
 		}
-		return b.ForEach(func(_, v []byte) error {
+		start := []byte(bucket + "\x00")
+		if after != "" {
+			start = append([]byte(after), 0)
+		}
+		c := b.Cursor()
+		for k, v := c.Seek(start); k != nil; k, v = c.Next() {
 			var meta MultipartMeta
 			if err := json.Unmarshal(v, &meta); err != nil {
 				return err
 			}
-			return fn(&meta)
-		})
+			if err := fn(string(k), &meta); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -1227,41 +1254,16 @@ func (m *MetadataStore) GetObjectVersions(bucket, key string) ([]ObjectInfo, err
 }
 
 // IterateObjectMetas iterates through all object metadata for a given bucket (latest versions only) streaming it to a callback.
-func (m *MetadataStore) IterateObjectMetas(bucket string, fn func(info *ObjectInfo) error) error {
-	unlock := m.acquireBucketLock(bucket, false)
-	defer unlock()
-	db, releasedb, err := m.acquireBucketDB(bucket)
-	if err != nil {
-		return err
-	}
-	defer releasedb()
-	prefix := []byte(bucket + "\x00")
-	return db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket(objectsBucket)
-		if b == nil {
-			return nil
-		}
-		c := b.Cursor()
-		for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
-			objectKey := string(k[len(prefix):])
-			if strings.Contains(objectKey, "\x00") {
-				continue
-			}
-
-			var info ObjectInfo
-			if err := json.Unmarshal(v, &info); err != nil {
-				return err
-			}
-			if err := fn(&info); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+func (m *MetadataStore) IterateObjectMetas(bucket string, fn func(*ObjectInfo) error) error {
+	return m.iterateObjectRecords(bucket, "", false, func(_ string, info *ObjectInfo) error { return fn(info) })
 }
 
-// IterateObjectVersions iterates through all object version records (excluding latest pointers) streaming to a callback.
-func (m *MetadataStore) IterateObjectVersions(bucket string, fn func(info *ObjectInfo) error) error {
+// IterateObjectVersions streams historical and current version records, excluding latest pointers.
+func (m *MetadataStore) IterateObjectVersions(bucket string, fn func(*ObjectInfo) error) error {
+	return m.iterateObjectRecords(bucket, "", true, func(_ string, info *ObjectInfo) error { return fn(info) })
+}
+
+func (m *MetadataStore) iterateObjectRecords(bucket, after string, versions bool, fn func(string, *ObjectInfo) error) error {
 	unlock := m.acquireBucketLock(bucket, false)
 	defer unlock()
 	db, releasedb, err := m.acquireBucketDB(bucket)
@@ -1270,15 +1272,19 @@ func (m *MetadataStore) IterateObjectVersions(bucket string, fn func(info *Objec
 	}
 	defer releasedb()
 	prefix := []byte(bucket + "\x00")
+	start := prefix
+	if after != "" {
+		start = append([]byte(after), 0)
+	}
 	return db.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket(objectsBucket)
 		if b == nil {
 			return nil
 		}
 		c := b.Cursor()
-		for k, v := c.Seek(prefix); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
+		for k, v := c.Seek(start); k != nil && bytes.HasPrefix(k, prefix); k, v = c.Next() {
 			objectKey := string(k[len(prefix):])
-			if !strings.Contains(objectKey, "\x00") {
+			if strings.Contains(objectKey, "\x00") != versions {
 				continue
 			}
 
@@ -1286,7 +1292,7 @@ func (m *MetadataStore) IterateObjectVersions(bucket string, fn func(info *Objec
 			if err := json.Unmarshal(v, &info); err != nil {
 				return err
 			}
-			if err := fn(&info); err != nil {
+			if err := fn(string(k), &info); err != nil {
 				return err
 			}
 		}

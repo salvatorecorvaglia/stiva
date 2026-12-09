@@ -91,7 +91,7 @@ func TestHealthEndpoint(t *testing.T) {
 // Authorization header went into the log verbatim, so a newline forged whole
 // log entries and a quote or space shifted the fields after it.
 func TestAccessLogLineEscapesCallerInput(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/bucket/obj", nil)
+	req := httptest.NewRequest(http.MethodGet, "/bucket/obj?X-Amz-Signature=private-signature", nil)
 	req.Header.Set("User-Agent", "evil\"agent\nstiva bucket [01/Jan/2026:00:00:00 +0000] 1.2.3.4 forged")
 	req.Header.Set("Referer", "https://x/\"quoted\"")
 
@@ -100,6 +100,10 @@ func TestAccessLogLineEscapesCallerInput(t *testing.T) {
 
 	if strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") {
 		t.Fatalf("log entry spans several lines:\n%s", line)
+	}
+
+	if strings.Contains(line, "private-signature") || strings.Contains(line, "https://x/") {
+		t.Fatalf("sensitive URL data reached the access log: %s", line)
 	}
 
 	// Split outside quotes: every entry must have the same number of fields

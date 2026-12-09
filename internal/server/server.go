@@ -70,18 +70,26 @@ func New(cfg *config.Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize storage: %w", err)
 	}
+	var s3Router *s3api.Router
+	initialized := false
+	defer func() {
+		if !initialized {
+			if s3Router != nil {
+				s3Router.Close()
+			}
+			_ = engine.Close()
+		}
+	}()
 	engine.SetMetrics(&storage.MetricsTracker{})
 	engine.SetWebhookSecret(cfg.WebhookSecret)
 	if cfg.DurableWebhook {
 		if err := engine.ConfigureDurableWebhook(cfg.WebhookOutboxLimit); err != nil {
-			_ = engine.Close()
 			return nil, err
 		}
 	}
 	engine.SetMaxObjectSize(cfg.MaxObjectSize)
 	engine.SetDisableMinPartSize(cfg.DisableMinPartSize)
 	if err := engine.SetMultipartStagingLimit(cfg.MultipartStagingLimit); err != nil {
-		_ = engine.Close()
 		return nil, err
 	}
 
@@ -125,23 +133,20 @@ func New(cfg *config.Config) (*Server, error) {
 	creds := auth.NewCredentials(cfg.AccessKey, cfg.SecretKey)
 	record, err := engine.GetSystemValue(auth.ServiceKeysRecord)
 	if err != nil {
-		_ = engine.Close()
 		return nil, fmt.Errorf("read service key registry: %w", err)
 	}
 	serviceKeys, err := auth.DecodeServiceKeys(record, cfg.ServiceKeySecret)
 	if err != nil {
-		_ = engine.Close()
 		return nil, err
 	}
 	for _, key := range serviceKeys {
 		if key.AccessKey == creds.AccessKey {
-			_ = engine.Close()
 			return nil, errors.New("service key conflicts with administrator access key")
 		}
 	}
 
 	// S3 API server
-	s3Router := s3api.NewRouter(s3api.RouterOptions{
+	s3Router = s3api.NewRouter(s3api.RouterOptions{
 		MaxPayloadSize:   &cfg.MaxObjectSize,
 		Engine:           engine,
 		Creds:            creds,
@@ -226,6 +231,7 @@ func New(cfg *config.Config) (*Server, error) {
 		multipartExpiry = defaultMultipartExpiry
 	}
 
+	initialized = true
 	return &Server{
 		usage:           usage,
 		s3Server:        s3Server,

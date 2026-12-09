@@ -56,7 +56,64 @@
             });
         };
     }
-    const dialogs = { createConfirmation };
+    function createShareDialog({ api, openModal, expires, url, copy, showToast }) {
+        let target = null;
+        let generation = 0;
+
+        async function refresh() {
+            if (!target) return;
+            const { bucket, key } = target;
+            const request = ++generation;
+            copy.disabled = true;
+            url.value = 'Generating link…';
+            try {
+                const params = new URLSearchParams({ key, expires: expires.value, download: '1' });
+                const response = await api(
+                    'GET',
+                    `/api/buckets/${bucket}/objects/presign?${params}`,
+                );
+                if (!response.ok) throw new Error('Failed to generate pre-signed link');
+                const result = await response.json();
+                if (request === generation) {
+                    url.value = result.url;
+                    copy.disabled = false;
+                }
+            } catch {
+                if (request === generation) {
+                    url.value = 'Failed to generate link';
+                    showToast('Failed to generate pre-signed link', 'error');
+                }
+            }
+        }
+
+        expires.addEventListener('change', refresh);
+        copy.addEventListener('click', async () => {
+            url.select();
+            try {
+                await root.navigator.clipboard.writeText(url.value);
+                showToast('Link copied to clipboard', 'success');
+            } catch {
+                showToast('Failed to copy link', 'error');
+            }
+        });
+
+        return {
+            open(bucket, key) {
+                target = { bucket, key };
+                expires.value = '3600';
+                openModal();
+                return refresh();
+            },
+            reset() {
+                target = null;
+                generation++;
+                url.value = '';
+                copy.disabled = true;
+            },
+        };
+    }
+
+    const dialogs = { createConfirmation, createShareDialog };
     if (typeof module !== 'undefined' && module.exports) module.exports = dialogs;
     else root.StivaDialogs = dialogs;
 })(typeof window !== 'undefined' ? window : this);

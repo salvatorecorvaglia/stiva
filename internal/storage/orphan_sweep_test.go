@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -74,5 +76,61 @@ func TestStartupSweepDoesNotFollowExternalDirectorySymlink(t *testing.T) {
 	data, err := os.ReadFile(keep)
 	if err != nil || string(data) != "external data" {
 		t.Fatalf("cleanup escaped its root: data=%q error=%v", data, err)
+	}
+}
+
+func TestRecoverOrphansPreservesLiveData(t *testing.T) {
+	dir := t.TempDir()
+	engine, err := NewFilesystemEngine(dir, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bucket = "recover-test"
+	if err := engine.CreateBucket(bucket); err != nil {
+		t.Fatal(err)
+	}
+	live, err := engine.PutObject(t.Context(), bucket, "live", strings.NewReader("data"), 4, "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := engine.CreateMultipartUpload(t.Context(), bucket, "pending", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, orphan, err := engine.newBlob(bucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orphan, []byte("unused"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	livePath := engine.blobPath(bucket, live.BlobID)
+	pendingDir, err := engine.multipartUploadPath(bucket, pending.UploadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var report strings.Builder
+	if err := RecoverOrphans(dir, false, &report); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(report.String(), filepath.Base(orphan)) {
+		t.Fatalf("orphan was not reported: %s", report.String())
+	}
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecoverOrphans(dir, true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("orphan was not removed: %v", err)
+	}
+	for _, path := range []string{livePath, pendingDir} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("live path %s: %v", path, err)
+		}
 	}
 }

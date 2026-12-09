@@ -231,7 +231,7 @@ func markerVersionID(versionID string) string {
 // direct cursor scan produces the right order and can stop as soon as a page
 // is full, instead of loading every in-progress upload in the bucket into
 // memory just to sort and slice it.
-func (fs *FilesystemEngine) ListMultipartUploads(bucket, prefix, keyMarker, uploadIDMarker string, maxUploads int) ([]MultipartUploadInfo, bool, error) {
+func (fs *FilesystemEngine) ListMultipartUploads(bucket, prefix, keyMarker, uploadIDMarker string, maxUploads int, delimiter ...string) ([]MultipartUploadInfo, bool, error) {
 	if err := fs.requireBucket(bucket); err != nil {
 		return nil, false, err
 	}
@@ -252,7 +252,7 @@ func (fs *FilesystemEngine) ListMultipartUploads(bucket, prefix, keyMarker, uplo
 	seekKey := bucketPrefix
 	switch {
 	case keyMarker != "":
-		seekKey = bucketPrefix + keyMarker + "\x00" + uploadIDMarker
+		seekKey = max(bucketPrefix+prefix, bucketPrefix+keyMarker+"\x00"+uploadIDMarker)
 	case prefix != "":
 		seekKey = bucketPrefix + prefix
 	}
@@ -278,9 +278,25 @@ func (fs *FilesystemEngine) ListMultipartUploads(bucket, prefix, keyMarker, uplo
 				break
 			}
 
+			if len(delimiter) > 0 && delimiter[0] != "" {
+				separator := delimiter[0]
+				if index := strings.Index(meta.Key[len(prefix):], separator); index >= 0 {
+					group := meta.Key[:len(prefix)+index+len(separator)]
+					if group > keyMarker {
+						if len(uploads) >= maxUploads {
+							truncated = true
+							return nil
+						}
+						uploads = append(uploads, MultipartUploadInfo{Key: group})
+					}
+					k, v = c.Seek([]byte(bucketPrefix + group + "\xff"))
+					continue
+				}
+			}
+
 			// Skip the marker entry itself; the caller already has it from
 			// the previous page.
-			if keyMarker != "" && meta.Key == keyMarker && meta.UploadID == uploadIDMarker {
+			if keyMarker != "" && meta.Key == keyMarker && (uploadIDMarker == "" || meta.UploadID == uploadIDMarker) {
 				k, v = c.Next()
 				continue
 			}

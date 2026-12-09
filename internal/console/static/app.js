@@ -29,7 +29,6 @@
     let usageTimer = null;
     let usageGeneration = 0;
     let token = localStorage.getItem('stiva_token') || '';
-    let shareTargetKey = '';
     let currentPreviewBlobURL = '';
 
     // Zero-byte marker object used to make an empty "folder" visible. It is an
@@ -232,44 +231,44 @@
     if (bucketPublicToggle) {
         bucketPublicToggle.addEventListener('change', async () => {
             if (!browserState.state.bucket) return;
+            const bucket = browserState.state.bucket;
             const publicVal = bucketPublicToggle.checked;
             // Opening a bucket to anonymous reads is the one irreversible-in-
             // effect setting here (anything read meanwhile is out), so it is
             // confirmed rather than applied on a single click.
             if (publicVal) {
                 const ok = await confirmPremium(
-                    `Make "${browserState.state.bucket}" public? Anyone who knows or guesses an object's URL will be able to download it without credentials.`,
+                    `Make "${bucket}" public? Anyone who knows or guesses an object's URL will be able to download it without credentials.`,
                     {
                         title: 'Make Bucket Public',
                         confirmLabel: 'Make Public',
                         warning: 'Objects in this bucket will be readable by anyone.',
                     },
                 );
+                if (browserState.state.bucket !== bucket || !token) return;
                 if (!ok) {
                     bucketPublicToggle.checked = false;
                     return;
                 }
             }
-            await apiAction(
-                'POST',
-                `/api/buckets/${browserState.state.bucket}/public?public=${publicVal}`,
-                {
-                    successMsg: 'Bucket public access updated',
-                    errorMsg: 'Failed to update public access',
-                    onSuccess: () => {
-                        if (bucketPublicBadge) {
-                            bucketPublicBadge.style.display = publicVal ? 'inline-flex' : 'none';
-                        }
-                    },
-                    onError: () => {
-                        bucketPublicToggle.checked = !publicVal;
-                    },
+            await apiAction('POST', `/api/buckets/${bucket}/public?public=${publicVal}`, {
+                successMsg: 'Bucket public access updated',
+                errorMsg: 'Failed to update public access',
+                onSuccess: () => {
+                    if (browserState.state.bucket === bucket && bucketPublicBadge) {
+                        bucketPublicBadge.style.display = publicVal ? 'inline-flex' : 'none';
+                    }
                 },
-            );
+                onError: () => {
+                    if (browserState.state.bucket === bucket)
+                        bucketPublicToggle.checked = !publicVal;
+                },
+            });
         });
     }
 
     function logout() {
+        if ($('#share-modal').getAttribute('aria-hidden') === 'false') closeModal('share-modal');
         browserState.invalidate();
         clearTimeout(usageTimer);
         usageGeneration++;
@@ -942,13 +941,17 @@
         bucketsView.classList.remove('active');
         objectsView.classList.add('active');
 
-        // Fetch and show bucket public status
+        // Fetch and show bucket public status.
+        bucketPublicToggle.disabled = true;
+        bucketPublicToggle.checked = false;
+        bucketPublicBadge.style.display = 'none';
         api('GET', `/api/buckets/${name}/public`)
-            .then((r) => r.json())
+            .then((r) => (r.ok ? r.json() : null))
             .then((data) => {
-                if (browserState.state.bucket !== name) return;
+                if (!data || browserState.state.bucket !== name) return;
                 const isPublic = !!data.public;
-                if (bucketPublicToggle) bucketPublicToggle.checked = isPublic;
+                bucketPublicToggle.checked = isPublic;
+                bucketPublicToggle.disabled = false;
                 if (bucketPublicBadge)
                     bucketPublicBadge.style.display = isPublic ? 'inline-flex' : 'none';
             })
@@ -1156,7 +1159,7 @@
                         <div class="file-icon folder">
                             ${icon('folder', 16)}
                         </div>
-                        <span class="file-name-text folder-link" data-prefix="${escapeHtml(item.key)}">${escapeHtml(displayName)}/</span>
+                        <button type="button" class="file-name-text folder-link" data-prefix="${escapeHtml(item.key)}">${escapeHtml(displayName)}/</button>
                     </div>
                 </td>
                 <td>—</td>
@@ -1243,7 +1246,7 @@
             });
 
             tr.querySelector('.share-btn').addEventListener('click', () => {
-                showShareModal(item.key);
+                shareDialog.open(browserState.state.bucket, item.key);
             });
 
             tr.querySelector('.download-btn').addEventListener('click', () => {
@@ -1717,7 +1720,7 @@
             });
         }
         if (id === 'share-modal') {
-            shareTargetKey = '';
+            shareDialog.reset();
         }
 
         if (!isAnyModalOpen()) {
@@ -1731,44 +1734,13 @@
         }
     }
 
-    async function showShareModal(key) {
-        shareTargetKey = key;
-        shareExpires.value = '3600';
-        shareUrlInput.value = 'Generating link...';
-        openModal('share-modal');
-        await updateShareLink();
-    }
-
-    async function updateShareLink() {
-        if (!shareTargetKey) return;
-        const expires = shareExpires.value;
-        try {
-            const resp = await api(
-                'GET',
-                `/api/buckets/${browserState.state.bucket}/objects/presign?key=${encodeURIComponent(shareTargetKey)}&expires=${expires}&download=1`,
-            );
-            if (resp.ok) {
-                const data = await resp.json();
-                shareUrlInput.value = data.url;
-            } else {
-                shareUrlInput.value = 'Failed to generate link';
-                showToast('Failed to generate pre-signed link', 'error');
-            }
-        } catch (_err) {
-            shareUrlInput.value = 'Failed to generate link';
-            showToast('Failed to generate pre-signed link', 'error');
-        }
-    }
-
-    shareExpires.addEventListener('change', updateShareLink);
-
-    copyShareUrlBtn.addEventListener('click', () => {
-        shareUrlInput.select();
-        shareUrlInput.setSelectionRange(0, 99999);
-        navigator.clipboard
-            .writeText(shareUrlInput.value)
-            .then(() => showToast('Link copied to clipboard', 'success'))
-            .catch(() => showToast('Failed to copy link', 'error'));
+    const shareDialog = window.StivaDialogs.createShareDialog({
+        api,
+        openModal: () => openModal('share-modal'),
+        expires: shareExpires,
+        url: shareUrlInput,
+        copy: copyShareUrlBtn,
+        showToast,
     });
 
     let previewController = null;
@@ -2040,7 +2012,10 @@
             if (isAnyModalOpen()) return;
 
             const activeEl = document.activeElement;
-            if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA'))
+            if (
+                activeEl &&
+                (objectsTbody.contains(activeEl) || activeEl.matches('input, textarea'))
+            )
                 return;
 
             // Refreshing while the user is mid-selection would silently discard

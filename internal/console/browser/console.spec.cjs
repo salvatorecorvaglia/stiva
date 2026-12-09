@@ -494,3 +494,40 @@ test('upload resumes after reload using only checksum-verified remote parts', as
     expect(uploaded).not.toContain(1);
     expect(initiated).toBe(0);
 });
+
+test('share expiry keeps the newest response when requests finish out of order', async ({
+    page,
+}) => {
+    const slow = gate();
+    const arrived = gate();
+    const finished = gate();
+    await setup(page, async (route) => {
+        const url = new URL(route.request().url());
+        if (!url.pathname.endsWith('/objects/presign')) return false;
+        const expiry = url.searchParams.get('expires');
+        if (expiry === '3600') {
+            arrived.release();
+            await slow.wait;
+        }
+        await route.fulfill({ json: { url: `https://example.invalid/share-${expiry}` } });
+        if (expiry === '3600') finished.release();
+        return true;
+    });
+    await openAlpha(page);
+    await page.locator('.share-btn').first().click();
+    await arrived.wait;
+    const expires = page.locator('#share-expires');
+    const otherExpiry = await expires
+        .locator('option:not([value="3600"])')
+        .first()
+        .getAttribute('value');
+    await expires.selectOption(otherExpiry);
+    await expect(page.locator('#share-url-input')).toHaveValue(
+        `https://example.invalid/share-${otherExpiry}`,
+    );
+    slow.release();
+    await finished.wait;
+    await expect(page.locator('#share-url-input')).toHaveValue(
+        `https://example.invalid/share-${otherExpiry}`,
+    );
+});

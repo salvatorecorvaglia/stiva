@@ -49,10 +49,6 @@
 
 For production, use the hardened configuration in `deployment/compose.production.yml` and `deployment/production.env.example`. The quick-start configuration exposes both ports and uses development credentials; replace these before exposing the service.
 
-### Prerequisites
-- **Go 1.26.10 or higher** (to compile and run locally)
-- **Docker** and **Docker Compose** (for containerized deployments)
-
 ---
 
 ### Method 1: Using Docker Compose (Recommended)
@@ -70,6 +66,8 @@ Stiva is distributed as a multi-arch container image. You can spin up Stiva with
 3. Access the services:
    *   **S3 API**: `http://localhost:9000`
    *   **Web Console**: `http://localhost:9001` (Default login credentials: Access Key: `stiva` / Secret Key: `stiva123`)
+
+The quick-start Compose stack publishes both ports on loopback. Use the production Compose configuration for remote access with custom credentials and TLS.
 
 ---
 
@@ -241,6 +239,10 @@ For CSI volumes, use the [Kubernetes snapshot and restore drill](k8s/snapshots/R
 To exercise the production Compose backup and a restic restore on disposable data, run [the Compose smoke script](scripts/backup-compose-smoke.sh) with `STIVA_TEST_IMAGE` set to a locally available Stiva image. The test requires Docker Compose, restic, AWS CLI and local port 9001.
 
 ---
+
+### Recover orphaned files
+
+Stop Stiva and make a backup before applying recovery. Run `stiva recover-orphans --data-dir /path/to/data` to print final-name blobs and multipart directories with no metadata reference. Add `--apply` to remove those paths. The command takes the central database lock and inventories metadata before making changes.
 
 ## S3 service keys
 

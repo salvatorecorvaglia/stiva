@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -143,16 +144,36 @@ func (fs *FilesystemEngine) deliverWebhookOutbox(ctx context.Context, now time.T
 	if err != nil {
 		return err
 	}
-	var failures []error
-	for _, bucket := range buckets {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := fs.deliverWebhookBucket(ctx, bucket.Name, now); err != nil {
-			failures = append(failures, fmt.Errorf("bucket %q: %w", bucket.Name, err))
+	if len(buckets) == 0 {
+		return nil
+	}
+	failures := make([]error, len(buckets))
+	jobs := make(chan int)
+	var workers sync.WaitGroup
+	for range min(len(buckets), 4) {
+		workers.Go(func() {
+			for i := range jobs {
+				if ctx.Err() != nil {
+					continue
+				}
+				name := buckets[i].Name
+				if err := fs.deliverWebhookBucket(ctx, name, now); err != nil {
+					failures[i] = fmt.Errorf("bucket %q: %w", name, err)
+				}
+			}
+		})
+	}
+enqueue:
+	for i := range buckets {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			break enqueue
 		}
 	}
-	return errors.Join(failures...)
+	close(jobs)
+	workers.Wait()
+	return errors.Join(append(failures, ctx.Err())...)
 }
 
 const webhookDeliveryBatchSize = 32

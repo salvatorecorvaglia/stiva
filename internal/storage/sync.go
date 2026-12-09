@@ -173,7 +173,9 @@ func (fs *FilesystemEngine) MirrorSync(bucket, key, op string) {
 }
 
 func performSync(ctx context.Context, fs *FilesystemEngine, client *http.Client, cfg *SyncConfig, bucket, key, op string) error {
+	unlock := fs.lockObjectKey(bucket, key)
 	req, err := prepareSyncRequest(ctx, fs, cfg, bucket, key, op)
+	unlock()
 	if err != nil {
 		return err
 	}
@@ -218,7 +220,7 @@ func prepareSyncRequest(ctx context.Context, fs *FilesystemEngine, cfg *SyncConf
 			return nil, errSkipSSEC
 		}
 
-		reader, _, readErr := fs.GetObject(ctx, bucket, key, "")
+		reader, _, readErr := fs.getObjectLocked(ctx, bucket, key, "")
 		if readErr != nil {
 			return nil, fmt.Errorf("failed to get object reader: %w", readErr)
 		}

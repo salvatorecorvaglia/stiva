@@ -126,6 +126,7 @@ type FilesystemEngine struct {
 	webhookURL            string
 	webhookSecret         string
 	webhookQueue          chan webhookTask
+	webhookRetries        chan struct{}
 	webhookOnce           sync.Once
 	durableWebhookCancel  context.CancelFunc
 	webhookWG             sync.WaitGroup
@@ -586,13 +587,7 @@ func (fs *FilesystemEngine) PutObject(ctx context.Context, bucket, key string, r
 		return nil, &S3Error{Code: "InvalidRequest", Message: "Enable versioning before restoring a version."}
 	}
 
-	versionID = ""
-	switch versionStatus {
-	case "Enabled":
-		versionID = uuid.New().String()
-	case "Suspended":
-		versionID = "null"
-	}
+	versionID = versionIDForWrite(versionStatus)
 
 	etag := hex.EncodeToString(hash.Sum(nil))
 	if contentType == "" {
@@ -636,6 +631,12 @@ func (fs *FilesystemEngine) PutObject(ctx context.Context, bucket, key string, r
 
 // GetObject retrieves an object's data and metadata.
 func (fs *FilesystemEngine) GetObject(ctx context.Context, bucket, key, versionID string) (io.ReadCloser, *ObjectInfo, error) {
+	unlock := fs.lockObjectKey(bucket, key)
+	defer unlock()
+	return fs.getObjectLocked(ctx, bucket, key, versionID)
+}
+
+func (fs *FilesystemEngine) getObjectLocked(ctx context.Context, bucket, key, versionID string) (io.ReadCloser, *ObjectInfo, error) {
 	if err := fs.validateBucketName(bucket); err != nil {
 		return nil, nil, err
 	}
