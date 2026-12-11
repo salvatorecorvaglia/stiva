@@ -66,6 +66,28 @@ func TestPublicReadIgnoresResponseTypeOverride(t *testing.T) {
 	}
 }
 
+func TestPublicActiveContentIsSandboxed(t *testing.T) {
+	rt, eng, _ := newHardeningRouter(t)
+	const body = "<!doctype html><title>Stored document</title>"
+	seedObject(t, eng, "pub", "document.html", body, "text/html")
+	if err := eng.SetBucketPublic("pub", true); err != nil {
+		t.Fatalf("set public: %v", err)
+	}
+
+	w := httptest.NewRecorder()
+	rt.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/pub/document.html", nil))
+
+	if w.Code != http.StatusOK || w.Body.String() != body {
+		t.Fatalf("public document response = %d %q", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Content-Type"); got != "text/html" {
+		t.Errorf("Content-Type = %q, want the stored text/html", got)
+	}
+	if got := w.Header().Get("Content-Security-Policy"); got != "sandbox" {
+		t.Errorf("Content-Security-Policy = %q, want sandbox", got)
+	}
+}
+
 // TestSignedReadHonoursResponseOverrides is the counterpart: the overrides must
 // keep working for signed requests, which is what presigned download links use.
 func TestSignedReadHonoursResponseOverrides(t *testing.T) {
@@ -86,6 +108,9 @@ func TestSignedReadHonoursResponseOverrides(t *testing.T) {
 	}
 	if ct := w.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
 		t.Errorf("Content-Type = %q, want the signed request's override to apply", ct)
+	}
+	if got := w.Header().Get("Content-Security-Policy"); got != "sandbox" {
+		t.Errorf("Content-Security-Policy = %q, want sandbox even with a signed override", got)
 	}
 }
 

@@ -282,9 +282,10 @@ func writeObjectHeaders(w http.ResponseWriter, info *storage.ObjectInfo) {
 	if info.SSECustomerAlgorithm != "" {
 		setSSECResponseHeaders(w, info.SSECustomerAlgorithm, info.SSECustomerKeyMD5)
 	}
-	// Content is caller-supplied, so never let a browser sniff it into
-	// something executable.
+	// Content and its MIME type are caller-supplied. Keep S3 response
+	// metadata intact while isolating documents a browser renders inline.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "sandbox")
 }
 
 // preconditionsHold evaluates If-Match and If-None-Match against the
