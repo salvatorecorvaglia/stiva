@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       release:
-        description: Skip checks that depend on external vulnerability data
+        description: Build and verify release artifacts after branch CI has passed
         type: boolean
         default: false
   workflow_dispatch:
@@ -29,6 +29,7 @@ defaults:
 
 jobs:
   lint:
+    if: ${{ !inputs.release }}
     name: Lint
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -50,6 +51,7 @@ jobs:
           version: v2.12.2
 
   web-lint:
+    if: ${{ !inputs.release }}
     name: Console JavaScript
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -95,6 +97,7 @@ jobs:
         uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f
 
   test:
+    if: ${{ !inputs.release }}
     name: Test (${{ matrix.os }}, shard ${{ matrix.shard }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -250,6 +253,7 @@ jobs:
           retention-days: 7
 
   workflows:
+    if: ${{ !inputs.release }}
     name: Workflow validation
     runs-on: ubuntu-24.04
     timeout-minutes: 10

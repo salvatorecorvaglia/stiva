@@ -20,7 +20,10 @@ jobs:
   validate:
     name: Validate tag and release notes
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -54,7 +57,44 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  verify:
+      - name: Require successful CI for the tagged commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse 'HEAD^{commit}')
+          for attempt in {1..60}; do
+            runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f "branch=$CI_BRANCH" -f "head_sha=$commit" -f per_page=100)
+            result=$(jq -r --arg sha "$commit" --arg branch "$CI_BRANCH" --arg repo "$GITHUB_REPOSITORY" '
+              [.workflow_runs[] | select(
+                .head_sha == $sha and .head_branch == $branch and
+                .head_repository.full_name == $repo and
+                (.event == "push" or .event == "workflow_dispatch")
+              )] | sort_by(.run_number) | last |
+              if . == null then "missing"
+              elif .status != "completed" then "pending"
+              elif .conclusion == "success" then .html_url
+              else "failed"
+              end
+            ' <<< "$runs")
+            case "$result" in
+              https://*)
+                echo "Verified CI for $commit: $result"
+                exit 0
+                ;;
+              failed) break ;;
+              missing) if (( attempt >= 3 )); then break; fi ;;
+            esac
+            if (( attempt < 60 )); then sleep 30; fi
+          done
+          echo "::error::Successful CI is required for $commit on $CI_BRANCH (latest status: $result)."
+          exit 1
+
+  release-artifacts:
+    name: Build and verify release artifacts
     needs: validate
     uses: ./.github/workflows/ci.yml
     with:
@@ -62,7 +102,7 @@ jobs:
 
   release:
     name: Release
-    needs: verify
+    needs: release-artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -107,7 +147,7 @@ jobs:
     name: Publish verified Docker images
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    needs: verify
+    needs: release-artifacts
     permissions:
       contents: read
     env:
