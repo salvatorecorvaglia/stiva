@@ -444,7 +444,10 @@ func buildPresignedCanonicalRequest(r *http.Request, signedHeaders []string) str
 		if h == "host" && v == "" {
 			v = r.Host
 		}
-		headers.WriteString(h + ":" + v + "\n")
+		headers.WriteString(h)
+		headers.WriteString(":")
+		headers.WriteString(v)
+		headers.WriteString("\n")
 	}
 
 	path := r.URL.EscapedPath()
