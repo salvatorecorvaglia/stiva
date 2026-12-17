@@ -74,18 +74,27 @@ node_modules/
 # Production deployment secrets
 /deployment/production.env
 
-# Local deployment update journal
+# Local runtime & deployment state
+/state/
 .update-state/
 
 # Python operations helpers
 __pycache__/
-*.pyc
+*.py[cod]
+.venv/
 
 # Browser test output
 /test-results/
 /playwright-report/
+/blob-report/
+/playwright/.cache/
 
 # Local Kubernetes credentials
+.aws/
+.kube/
+kubeconfig
+kubeconfig.*
+*.kubeconfig
 /k8s/secret.env
 
 # AI Tools & Agents
@@ -105,6 +114,8 @@ claude-settings.json
 .antigravitycli/
 .copilot/
 .codex/
+.agents/
+.opencode/
 .cagent/
 .cursor/
 .windsurf/

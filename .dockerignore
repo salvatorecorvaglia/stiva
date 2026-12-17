@@ -7,12 +7,23 @@
 
 # Local data & secrets
 data/
+state/
 *.db
 *.sqlite
 *.sqlite3
 .env
 .env.*
 !.env.example
+**/*.env
+.aws/
+.kube/
+kubeconfig
+kubeconfig.*
+*.kubeconfig
+/deployment/production.env
+/k8s/secret.env
+.update-state/
+.act
 
 # Build artifacts
 /stiva
@@ -27,11 +38,23 @@ data/
 # Test output
 *.test
 *.out
+coverage/
 coverage.html
 coverage.txt
+/test-results/
+/playwright-report/
 
-# Tool caches
+# Tool caches & Python helpers
 .golangci-cache/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Logs & temp files
+*.log
+*.pid
+*.tmp
+*.bak
 
 # IDE / Editor files
 .idea/
@@ -40,19 +63,44 @@ coverage.txt
 *.swp
 *.swo
 *~
+*.sublime-project
+*.sublime-workspace
+.project
+.classpath
+.settings/
 
 # OS files
 .DS_Store
+.DS_Store?
+._*
 Thumbs.db
+ehthumbs.db
+Desktop.ini
+.Spotlight-V100
+.Trashes
 
 # Docs (unused by the build)
 *.md
 !README.md
 
-# Frontend tooling and deployment secrets
+# Frontend tooling
 node_modules/
-**/*.env
 
-# Browser test artifacts
-/test-results/
-/playwright-report/
+# AI tools & agents
+.openai/
+.chatgpt/
+.anthropic/
+.claude/
+.codex/
+.gemini/
+.copilot/
+.cursor/
+.windsurf/
+.cline/
+.agents/
+.cagent/
+gpt-config.json
+openai.config.json
+claude.config.json
+claude-settings.json
+CLAUDE.md
