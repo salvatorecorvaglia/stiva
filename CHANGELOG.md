@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Require successful CI for the tagged commit before building release artifacts, and skip ordinary CI jobs during release builds.
+- Update container bases to Go `1.27.4` and Alpine `3.25`, update `actions/setup-node` to `7.2.0`, and refresh development dependencies including Biome `2.6.11` and Playwright `1.66.0`. Refresh Go dependencies including `bbolt` `1.5.1` and `smithy-go` `1.30.0`, and extend Dependabot to `/tests/s3-sdk`.
+
+### Security
+
+- Sandbox object responses with `Content-Security-Policy: sandbox` while preserving S3 response metadata.
+
 ## [1.4.0] - 2026-12-09
 
 ### Added
