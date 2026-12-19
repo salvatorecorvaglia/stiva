@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 490">
+<title>Stiva storage layers</title>
+<defs>
+<pattern id="grid" width="100" height="50" patternUnits="userSpaceOnUse"><path d="M0 25 50 0l50 25-50 25Z" fill="none" stroke="#28608a" opacity=".45"/></pattern>
+<radialGradient id="fade"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+<mask id="edge"><rect width="600" height="490" fill="url(#fade)"/></mask>
+<linearGradient id="lid" x2="1" y2=".6"><stop stop-color="#6effb8"/><stop offset=".55" stop-color="#10d6bf"/><stop offset="1" stop-color="#16adf0"/></linearGradient>
+<linearGradient id="glass"><stop stop-color="#103947"/><stop offset=".48" stop-color="#0b605e"/><stop offset=".51" stop-color="#12355a"/><stop offset="1" stop-color="#101e42"/></linearGradient>
+<linearGradient id="line"><stop stop-color="#37f1b1"/><stop offset="1" stop-color="#448aff"/></linearGradient>
+<filter id="glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="7"/></filter>
+<path id="face" d="M-145-6 -12-73Q0-79 12-73L145-6Q157 0 145 6L12 73Q0 79-12 73L-145 6Q-157 0-145-6Z"/>
+<g id="unit" stroke="url(#line)">
+<use href="#face" y="46" stroke-width="5" filter="url(#glow)" fill="#068bc0"/>
+<path d="M-151 0v41q0 3 6 6l133 67q12 6 24 0l133-67q6-3 6-6V0Z" fill="url(#glass)"/>
+<use href="#face" fill="#0b2338"/>
+<use href="#face" transform="scale(.89)" fill="#0e5266" opacity=".8"/>
+<path d="m-130 36 6 3m9 4.5 6 3m9 4.5 6 3" stroke="#72ffce" stroke-width="4" stroke-linecap="round"/>
+<path d="m64 66 64-32" stroke="#4ab7ff" stroke-width="3" stroke-linecap="round"/>
+</g>
+<g id="node"><circle r="13" fill="#13ccef" filter="url(#glow)"/><circle r="4" fill="#b5fff2"/></g>
+</defs>
+<g mask="url(#edge)">
+<rect width="600" height="490" fill="url(#grid)"/>
+<path d="M0 150 100 200V300L300 400 600 250M0 350 200 250M300 400V490M600 150 500 200V300L600 350M100 0V100L260 180M500 0V100L340 180" fill="none" stroke="url(#line)" stroke-width="2"/>
+</g>
+<use href="#node" x="100" y="300"/><use href="#node" x="500" y="200"/><use href="#node" x="500" y="300"/><use href="#node" x="100" y="200"/>
+<g transform="translate(300 136)">
+<use href="#unit" y="163"/><use href="#unit" y="82"/><use href="#unit"/>
+<use href="#face" fill="url(#lid)" stroke="#aefff1" stroke-width="2"/>
+<use href="#face" transform="scale(.89)" fill="none" stroke="#fff" opacity=".45"/>
+<g stroke="white" fill="none" stroke-width="5"><ellipse cy="-15" rx="33" ry="13"/><path d="M-33-15V15C-33 34 33 34 33 15V-15"/></g>
+</g></svg>

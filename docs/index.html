@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#070c19">
+<title>Stiva — Self-hosted S3-compatible object storage</title>
+<meta name="description" content="Run Stiva on your own server. Connect S3 clients, manage files, restore versions, and monitor disk usage from the built-in web console.">
+<link rel="icon" href="logo.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body id="top">
+<header><div class="wrap bar">
+<a class="brand" href="#top"><img src="logo.svg" width="40" height="40" alt="">Stiva</a>
+<nav><a href="#console">Console</a><a href="#features">Features</a><a href="#stack">Tech stack</a><a href="https://github.com/salvatorecorvaglia/stiva#readme">Docs ↗</a></nav>
+<a class="button github" href="https://github.com/salvatorecorvaglia/stiva"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1a11 11 0 0 0-3.48 21.44c.55.1.75-.24.75-.53v-2.05c-3.06.66-3.7-1.3-3.7-1.3-.5-1.27-1.22-1.6-1.22-1.6-1-.68.08-.67.08-.67 1.1.08 1.69 1.14 1.69 1.14.98 1.68 2.58 1.2 3.2.92.1-.71.39-1.2.7-1.48-2.44-.28-5-1.22-5-5.44 0-1.2.43-2.19 1.13-2.96-.11-.28-.49-1.4.11-2.92 0 0 .92-.3 3.03 1.13a10.5 10.5 0 0 1 5.51 0c2.1-1.43 3.02-1.13 3.02-1.13.6 1.52.23 2.64.12 2.92.7.77 1.13 1.76 1.13 2.96 0 4.23-2.57 5.16-5.02 5.43.4.34.75 1 .75 2.04v3.01c0 .29.2.64.76.53A11 11 0 0 0 12 1Z"/></svg>GitHub ↗</a>
+</div></header>
+<main>
+<div class="intro">
+<div class="wrap hero">
+<div>
+<div class="badge">Open source · MIT license</div>
+<h1>S3-compatible<br><b>object storage.</b></h1>
+<p>Run Stiva on your own server. Connect your S3 tools and manage buckets, files, and versions from a built-in web console.</p>
+<div class="actions">
+<a class="button primary" href="https://github.com/salvatorecorvaglia/stiva#getting-started-">Get started <span aria-hidden="true">→</span></a>
+<a class="button" href="https://github.com/salvatorecorvaglia/stiva/releases/latest"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Download</a>
+</div>
+</div>
+<img class="art" src="storage.svg" alt="" width="600" height="490">
+</div>
+<section class="wrap" id="console" aria-label="Console screenshots">
+<div class="toolbar">
+<h2>Web console</h2>
+<fieldset class="switch" aria-label="Choose screenshot">
+<button type="button" aria-pressed="true" data-view="dashboard">Overview</button>
+<button type="button" aria-pressed="false" data-view="objects">Objects</button>
+<button type="button" aria-pressed="false" data-view="bucket">Create bucket</button>
+</fieldset>
+</div>
+<div class="frame"><a href="dashboard.png" title="Open full-size screenshot"><img src="dashboard.png" alt="Storage overview with capacity and usage by bucket" width="2880" height="1880"></a></div>
+</section>
+</div>
+<section class="wrap block" id="features">
+<strong>Features</strong>
+<h2>Managing your storage</h2>
+<div class="grid">
+<article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h7l3 3h8v6M3 5v14h8m8-1 3 3"/><circle cx="16" cy="15" r="4"/></svg><h3>Browse your buckets</h3><p>Create buckets, upload folders, and preview files directly in the web console. Filter object keys by prefix to narrow the list.</p></article>
+<article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20V4L2 9m5-5 5 5m5-5v16l5-5m-5 5-5-5"/></svg><h3>Transfer large files</h3><p>Upload parts concurrently, copy parts from existing objects, or request a byte range to read just the data you need.</p></article>
+<article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11V5h6M3 11a9 9 0 1 1 2 7m7-11v5l4 2"/></svg><h3>Keep earlier versions</h3><p>Turn on versioning to keep an object’s history. Restore a previous version as a new copy or set expiration rules for aging files.</p></article>
+<article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v18h17M9 16v-4m5 4V5m5 11V9"/></svg><h3>Track capacity</h3><p>Compare current and previous versions by bucket. Check free disk space and unfinished uploads before the volume fills up.</p></article>
+<article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l8-3 8 3v6q0 5-8 10-8-5-8-10zM9 12l2 2 5-5"/></svg><h3>Scope application access</h3><p>Give an application its own S3 service key for one bucket. Limit access further by specifying a key prefix.</p></article>
+<article><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v6H3zM3 14h18v6H3zM7 7h1m-1 10h1"/></svg><h3>Mirror new uploads</h3><p>Replicate new objects asynchronously to a second S3-compatible destination and notify other services through webhooks.</p></article>
+</div></section>
+<section id="stack"><div class="wrap block">
+<strong>Tech stack</strong><h2>Inside Stiva</h2>
+<div class="grid">
+<article><h3>Go</h3><p>The server handles S3 requests and serves the console in one process. Run it with Docker or download a release for Linux, macOS, or Windows.</p><a href="https://github.com/salvatorecorvaglia/stiva/releases/latest">Browse releases ↗</a></article>
+<article><h3>bbolt</h3><p>Each bucket keeps its metadata in an embedded database. Stiva limits how many databases stay open as the bucket count grows.</p><a href="https://github.com/salvatorecorvaglia/stiva#offsite-backup-and-restore">Plan a backup ↗</a></article>
+<article><h3>Vanilla JavaScript</h3><p>HTML, CSS, and JavaScript power the admin console. The interface ships with the server, so there’s no separate frontend to deploy.</p><a href="https://github.com/salvatorecorvaglia/stiva/tree/main/internal/console">Explore the console code ↗</a></article>
+</div></div></section>
+</main>
+<footer class="wrap bar"><a href="#top">↑ Stiva</a><a href="https://github.com/salvatorecorvaglia/stiva/blob/main/LICENSE">MIT License</a><a href="https://github.com/salvatorecorvaglia/stiva/blob/main/CONTRIBUTING.md">Contribute ↗</a></footer>
+<script src="gallery.js"></script>
+</body></html>
