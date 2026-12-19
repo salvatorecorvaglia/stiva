@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add a GitHub Pages site with a web console gallery showing the dashboard,
+  buckets, and objects.
+
 ### Changed
 
 - Require successful CI for the tagged commit before building release artifacts, and skip ordinary CI jobs during release builds.
