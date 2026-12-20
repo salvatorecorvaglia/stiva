@@ -17,8 +17,8 @@ func TestConfigLoadDefaults(t *testing.T) {
 	if cfg.AccessKey != "stiva" {
 		t.Errorf("expected default access key 'stiva', got '%s'", cfg.AccessKey)
 	}
-	if cfg.SecretKey != "stiva123" {
-		t.Errorf("expected default secret key 'stiva123', got '%s'", cfg.SecretKey)
+	if cfg.SecretKey != "" || cfg.Validate() == nil {
+		t.Fatal("missing STIVA_SECRET_KEY must prevent startup")
 	}
 	if cfg.S3Port != 9000 {
 		t.Errorf("expected default S3 port 9000, got %d", cfg.S3Port)

@@ -120,7 +120,7 @@ const rateLimitDisabled = -1
 func (c *Config) Validate() error {
 	var errs []error
 	if c.Production {
-		if c.AccessKey == "stiva" || c.SecretKey == "stiva123" || len(c.SecretKey) < 32 {
+		if c.AccessKey == "stiva" || len(c.SecretKey) < 32 {
 			errs = append(errs, errors.New("production requires custom credentials and STIVA_SECRET_KEY of at least 32 characters"))
 		}
 		if len(c.JWTSecret) < 32 || len(c.MetricsToken) < 32 {
@@ -143,6 +143,9 @@ func (c *Config) Validate() error {
 
 	if c.AccessKey == "" {
 		errs = append(errs, errors.New("STIVA_ACCESS_KEY must not be empty"))
+	}
+	if c.SecretKey == "stiva123" {
+		errs = append(errs, errors.New("replace the example STIVA_SECRET_KEY with a unique secret"))
 	}
 	if c.SecretKey == "" {
 		errs = append(errs, errors.New("STIVA_SECRET_KEY must not be empty"))
@@ -374,7 +377,7 @@ func Load() *Config {
 	cfg := &Config{
 		Production:     boolVar("STIVA_PRODUCTION"),
 		AccessKey:      envOrDefault("STIVA_ACCESS_KEY", "stiva"),
-		SecretKey:      envOrDefault("STIVA_SECRET_KEY", "stiva123"),
+		SecretKey:      os.Getenv("STIVA_SECRET_KEY"),
 		DataDir:        envOrDefault("STIVA_DATA_DIR", "/data"),
 		S3Port:         intVar("STIVA_S3_PORT", 9000),
 		ConsolePort:    intVar("STIVA_CONSOLE_PORT", 9001),

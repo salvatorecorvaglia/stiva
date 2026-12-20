@@ -240,6 +240,7 @@ func TestMultipartExpiryRejectsBadValues(t *testing.T) {
 // comma-separated list of exact origins (scheme://host[:port]) the console
 // answers besides its own.
 func TestConsoleAllowedOrigins(t *testing.T) {
+	t.Setenv("STIVA_SECRET_KEY", "test-only")
 	t.Setenv("STIVA_CONSOLE_ALLOWED_ORIGINS", " https://Admin.Example.com , http://localhost:5173/ ")
 	cfg := Load()
 	want := []string{"https://admin.example.com", "http://localhost:5173"}

@@ -72,7 +72,9 @@ Stiva is distributed as a multi-arch container image. You can spin up Stiva with
 
 1. Copy the environment variables:
    ```bash
-   cp .env.example .env
+   umask 077
+   awk '!/^(STIVA_SECRET_KEY)=/' .env.example > .env
+   echo "STIVA_SECRET_KEY=$(openssl rand -hex 32)" >> .env
    ```
 2. Run Docker Compose:
    ```bash
@@ -80,13 +82,15 @@ Stiva is distributed as a multi-arch container image. You can spin up Stiva with
    ```
 3. Access the services:
    *   **S3 API**: `http://localhost:9000`
-   *   **Web Console**: `http://localhost:9001` (Default login credentials: Access Key: `stiva` / Secret Key: `stiva123`)
+   *   **Web Console**: `http://localhost:9001` (use `stiva` and the secret generated in `.env`)
 
 The quick-start Compose stack publishes both ports on loopback. Use the production Compose configuration for remote access with custom credentials and TLS.
 
 ---
 
 ### Method 2: Running with Docker CLI
+
+Set `STIVA_SECRET_KEY` in your shell first. For a new installation, use `export STIVA_SECRET_KEY="$(openssl rand -hex 32)"` and save the value securely for future starts.
 
 Alternatively, run the official pre-built image from Docker Hub:
 
@@ -96,7 +100,7 @@ docker run -d \
   -p 9001:9001 \
   -v $(pwd)/data:/data \
   -e STIVA_ACCESS_KEY=stiva \
-  -e STIVA_SECRET_KEY=stiva123 \
+  -e STIVA_SECRET_KEY="${STIVA_SECRET_KEY:?Set STIVA_SECRET_KEY first}" \
   corvaglia91/stiva:latest
 ```
 
@@ -112,7 +116,7 @@ docker run -d \
   -p 9001:9001 \
   -v $(pwd)/data:/data \
   -e STIVA_ACCESS_KEY=stiva \
-  -e STIVA_SECRET_KEY=stiva123 \
+  -e STIVA_SECRET_KEY="${STIVA_SECRET_KEY:?Set STIVA_SECRET_KEY first}" \
   stiva
 ```
 
@@ -127,7 +131,9 @@ docker run -d \
    ```
 2. Configure your environment variables:
    ```bash
-   cp .env.example .env
+   umask 077
+   awk '!/^(STIVA_SECRET_KEY)=/' .env.example > .env
+   echo "STIVA_SECRET_KEY=$(openssl rand -hex 32)" >> .env
    ```
 3. Build the binary:
    ```bash
@@ -149,7 +155,7 @@ Stiva is configured exclusively via environment variables. You can find a baseli
 | **`STIVA_PRODUCTION`** | `false` | Enables strict startup validation of production credentials and secrets. |
 | **`STIVA_TRUSTED_PROXY_HOPS`** | `1` | Number of trusted reverse-proxy hops when proxy trust is enabled. |
 | **`STIVA_ACCESS_KEY`** | `stiva` | Access key used for S3 client credentials and Web Console login. |
-| **`STIVA_SECRET_KEY`** | `stiva123` | Secret key used for S3 client credentials and Web Console login. |
+| **`STIVA_SECRET_KEY`** | Required | Secret key used for S3 client credentials and Web Console login. |
 | **`STIVA_DATA_DIR`** | `/data` (Docker) / `./data` (source) | Path to the directory where metadata and S3 objects are stored. |
 | **`STIVA_S3_PORT`** | `9000` | Port the S3-compatible API server listens on. |
 | **`STIVA_CONSOLE_PORT`**| `9001` | Port the Admin Web Console listens on. |

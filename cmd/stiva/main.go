@@ -81,10 +81,6 @@ func run() error {
 		return fmt.Errorf("invalid configuration: %w", err)
 	}
 
-	if cfg.AccessKey == "stiva" && cfg.SecretKey == "stiva123" {
-		slog.Warn("WARNING: Running Stiva with default credentials! Please set STIVA_ACCESS_KEY and STIVA_SECRET_KEY in production.")
-	}
-
 	printBanner(cfg)
 
 	srv, err := server.New(cfg)

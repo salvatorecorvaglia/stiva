@@ -11,7 +11,7 @@ services:
       - .env
     environment:
       - STIVA_ACCESS_KEY=${STIVA_ACCESS_KEY:-stiva}
-      - STIVA_SECRET_KEY=${STIVA_SECRET_KEY:-stiva123}
+      - STIVA_SECRET_KEY=${STIVA_SECRET_KEY:?Set STIVA_SECRET_KEY}
       # Fixed, not taken from .env: the volume above is always mounted at
       # /data. .env.example sets ./data for source runs, and passing that
       # through put the data outside the volume, in a directory the
