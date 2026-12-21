@@ -1,4 +1,4 @@
-# Run from the repo: docker compose --env-file deployment/production.env -f deployment/compose.production.yml up -d
+# Run from the repo: docker compose --env-file deployment/production.env -f deployment/compose.yaml up -d
 services:
   stiva:
     image: ${STIVA_IMAGE:?Set STIVA_IMAGE to an approved image digest}

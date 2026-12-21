@@ -62,13 +62,13 @@
 
 ## Getting Started 🚀
 
-For production, use the hardened configuration in `deployment/compose.production.yml` and `deployment/production.env.example`. The quick-start configuration exposes both ports and uses development credentials; replace these before exposing the service.
+For production, use the hardened configuration in `deployment/compose.yaml` and `deployment/production.env.example`. The quick-start configuration exposes both ports and uses development credentials; replace these before exposing the service.
 
 ---
 
 ### Method 1: Using Docker Compose (Recommended)
 
-Stiva is distributed as a multi-arch container image. You can spin up Stiva with a persistent volume using `docker-compose.yml`:
+Stiva is distributed as a multi-arch container image. You can spin up Stiva with a persistent volume using `compose.yaml`:
 
 1. Copy the environment variables:
    ```bash

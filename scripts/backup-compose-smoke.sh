@@ -30,7 +30,7 @@ STIVA_METRICS_TOKEN=$(openssl rand -hex 32)
 ENV
 chmod 600 "$STIVA_ENV_FILE"
 restored_container=
-compose() { docker compose --env-file "$STIVA_ENV_FILE" -f "$repo/deployment/compose.production.yml" "$@"; }
+compose() { docker compose --env-file "$STIVA_ENV_FILE" -f "$repo/deployment/compose.yaml" "$@"; }
 cleanup() {
  if [ -n "$restored_container" ]; then docker rm -f "$restored_container" >/dev/null 2>&1 || true; fi
  compose down -v >/dev/null 2>&1 || true

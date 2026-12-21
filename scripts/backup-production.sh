@@ -34,7 +34,7 @@ if [ -n "$restic_tag" ]; then
   fi
  done
 fi
-compose() { docker compose --env-file "$STIVA_ENV_FILE" -f "$repo/deployment/compose.production.yml" "$@"; }
+compose() { docker compose --env-file "$STIVA_ENV_FILE" -f "$repo/deployment/compose.yaml" "$@"; }
 # A directory lock prevents overlapping scheduled runs.
 lock="$STIVA_BACKUP_ROOT/.stiva-backup-lock"
 mkdir "$lock"

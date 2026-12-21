@@ -2,7 +2,7 @@
 set -euo pipefail
 : "${STIVA_ENV_FILE:?Set absolute path to production.env}"
 repo=$(cd "$(dirname "$0")/.." && pwd)
-docker compose --env-file "$STIVA_ENV_FILE" -f "$repo/deployment/compose.production.yml" config --format json | python3 -c '
+docker compose --env-file "$STIVA_ENV_FILE" -f "$repo/deployment/compose.yaml" config --format json | python3 -c '
 import json,re,sys
 config=json.load(sys.stdin)
 for name in ("stiva","proxy"):

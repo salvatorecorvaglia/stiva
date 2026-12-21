@@ -24,7 +24,7 @@ class DeploymentTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.args = argparse.Namespace(
             state_dir=temp.name,
-            file=["docker-compose.yml"],
+            file=["compose.yaml"],
             env_file="test.env",
             project_name="update-tests",
             timeout=10,

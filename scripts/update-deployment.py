@@ -57,7 +57,7 @@ class Deployment:
         self.active = self.directory / "active.json"
         self.previous = self.directory / "previous.json"
         self.context = self.directory / "context.json"
-        files = args.file or [str(ROOT / "docker-compose.yml")]
+        files = args.file or [str(ROOT / "compose.yaml")]
         self.base = ["docker", "compose"]
         if args.env_file:
             self.base += ["--env-file", str(Path(args.env_file).resolve())]
