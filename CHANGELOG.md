@@ -14,14 +14,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Require Node.js `24.15.0` or later for the development tools.
+- Deploy the GitHub Pages site from `site/` with GitHub Actions.
 - Require successful CI for the tagged commit before building release artifacts, and skip ordinary CI jobs during release builds.
-- Update container bases to Go `1.27.4` and Alpine `3.25`, update `actions/setup-node` to `7.2.0`, and refresh development dependencies including Biome `2.6.11` and Playwright `1.66.0`. Refresh Go dependencies including `bbolt` `1.5.1` and `smithy-go` `1.30.0`, and extend Dependabot to `/tests/s3-sdk`.
+- Update container bases to Go `1.27.4` and Alpine `3.25`, update `actions/setup-node` to `7.2.0`, and refresh development dependencies including Biome `2.6.11` and Playwright `1.66.1`. Refresh Go dependencies including `bbolt` `1.5.1` and `smithy-go` `1.30.0`, and extend Dependabot to `/tests/s3-sdk`.
 - Expand `.dockerignore` and `.gitignore` to exclude local state, deployment
   secrets, Kubernetes and AWS credentials, tool caches, coverage and Playwright
   output, Python helpers, and agent tooling.
 
 ### Security
 
+- Require `STIVA_SECRET_KEY` in Docker Compose and reject the example secret
+  at startup. Production requires a custom access key and a secret key of
+  at least 32 characters.
 - Sandbox object responses with `Content-Security-Policy: sandbox` while preserving S3 response metadata.
 
 ## [1.4.0] - 2026-12-09
