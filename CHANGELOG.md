@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Expand `.dockerignore` and `.gitignore` to exclude local state, deployment
   secrets, Kubernetes and AWS credentials, tool caches, coverage and Playwright
   output, Python helpers, and agent tooling.
+- Rename the Docker Compose files to `compose.yaml` and
+  `deployment/compose.yaml` and update documentation, backup and deployment
+  scripts, and production validation to use them.
 
 ### Security
 
