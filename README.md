@@ -23,6 +23,8 @@
 
 **Stiva** is a high-performance object storage server written in Go that implements the Amazon S3 API. It's designed for self-hosted environments where you need S3 compatibility without the complexity of a full distributed system.
 
+![Stiva dashboard](images/dashboard.png)
+
 ---
 
 ## Features ✨

@@ -8,7 +8,7 @@ const preview = document.querySelector(".frame img");
 for (const button of buttons) {
 	button.addEventListener("click", () => {
 		const view = button.dataset.view;
-		preview.src = `${view}.png`;
+		preview.src = `../images/${view}.png`;
 		preview.alt = descriptions[view];
 		preview.parentElement.href = preview.src;
 		for (const item of buttons)
