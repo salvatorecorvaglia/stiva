@@ -1,5 +1,5 @@
 const descriptions = {
-	dashboard: "Storage overview with capacity and usage by bucket",
+	overview: "Storage overview with capacity and usage by bucket",
 	objects: "Files and object actions in the design-assets bucket",
 	bucket: "Create bucket dialog in the Stiva console",
 };
