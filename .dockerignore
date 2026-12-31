@@ -4,57 +4,54 @@
 
 .git/
 .github/
-
-# Local data & secrets
-data/
-state/
-*.db
-*.sqlite
-*.sqlite3
-.env
-.env.*
-!.env.example
-**/*.env
+.agents/
+.codex/
 .aws/
 .kube/
 kubeconfig
 kubeconfig.*
 *.kubeconfig
-/deployment/production.env
-/k8s/secret.env
-.update-state/
-.act
+.env
+.env.*
+!.env.example
+!.env.*.example
+**/*.env
 
-# Build artifacts
-/stiva
+# Dependencies & build output
+**/node_modules/
+node_modules/
+.pnpm-store/
+.vite/
+*.tsbuildinfo
 /bin/
 /dist/
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-
-# Test output
+/web/dist/
+/web/coverage/
+/web/src/test-fixtures.json
+/web/src/test-fixtures.json.tmp
+/coverage/
+coverage.xml
 *.test
 *.out
-coverage/
-coverage.html
-coverage.txt
 /test-results/
 /playwright-report/
 
-# Tool caches & Python helpers
-.golangci-cache/
-.venv/
+# Desktop artifacts (keep desktop/palette.css: the frontend build copies it)
+desktop/node_modules/
+desktop/dist/
+desktop/resources/
+desktop/test-results/
+desktop/release/
+desktop/runtime/
+desktop/.DS_Store
+
+# Python helpers
 __pycache__/
 *.py[cod]
+.venv/
 
-# Logs & temp files
+# Logs
 *.log
-*.pid
-*.tmp
-*.bak
 
 # IDE / Editor files
 .idea/
@@ -65,9 +62,6 @@ __pycache__/
 *~
 *.sublime-project
 *.sublime-workspace
-.project
-.classpath
-.settings/
 
 # OS files
 .DS_Store
@@ -77,30 +71,21 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 .Spotlight-V100
-.Trashes
-
-# Docs (unused by the build)
-*.md
-!README.md
-
-# Frontend tooling
-node_modules/
+Trashes
 
 # AI tools & agents
 .openai/
 .chatgpt/
+gpt-config.json
+openai.config.json
 .anthropic/
 .claude/
-.codex/
+claude.config.json
+claude-settings.json
 .gemini/
 .copilot/
 .cursor/
 .windsurf/
 .cline/
-.agents/
 .cagent/
-gpt-config.json
-openai.config.json
-claude.config.json
-claude-settings.json
 CLAUDE.md
