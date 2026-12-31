@@ -5,8 +5,8 @@
     "engines": {
         "node": ">=24.15.0"
     },
-    "packageManager": "pnpm@12.23.0",
-    "description": "JavaScript tooling for the stiva web console.",
+    "packageManager": "pnpm@12.31.0",
+    "description": "JavaScript tooling for the stiva web console",
     "scripts": {
         "lint": "biome check . --error-on-warnings",
         "lint:fix": "biome check --write .",
