@@ -4,7 +4,16 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
+      security-minor-patch:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
       github-actions-minor-patch:
         patterns: ["*"]
         update-types: [minor, patch]
@@ -12,7 +21,17 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
+      security-minor-patch:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
       production:
         dependency-type: production
         update-types: [minor, patch]
@@ -25,17 +44,34 @@ updates:
       - "/tests/s3-sdk"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
+      security-minor-patch:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
       gomod-minor-patch:
         patterns: ["*"]
         update-types: [minor, patch]
   - package-ecosystem: "docker"
-    directories:
-      - "/"
-      - "/deployment"
+    directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 3
+    commit-message:
+      prefix: "chore"
+      include: "scope"
     groups:
+      security-minor-patch:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
       docker-minor-patch:
         patterns: ["*"]
         update-types: [minor, patch]

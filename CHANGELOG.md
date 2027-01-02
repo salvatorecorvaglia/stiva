@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Exclude local environment files and build artifacts from the Docker build
   context.
 - Update pnpm to `12.31.0` and Biome to `2.6.12`.
+- Configure Dependabot cooldowns, grouped minor and patch updates, scoped commit
+  messages, and remove the deployment directory from Docker checks.
 
 ## [1.4.1] - 2026-12-22
 
